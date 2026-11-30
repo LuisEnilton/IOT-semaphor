@@ -2,7 +2,8 @@
 
 - Runner: decide o que publicar (troca de fase + heartbeat). Lógica pura, testável.
 - StateMonitor: compara `state`/`status` do ESP32 com o que foi enviado e gera avisos.
-- run(): liga tudo ao broker (paho-mqtt) e roda até Ctrl+C.
+- run(): liga tudo ao broker (paho-mqtt) e roda até Ctrl+C, opcionalmente com a detecção de
+  veículo de emergência por Bluetooth (emergency.py + ble.py).
 """
 
 from __future__ import annotations
@@ -15,13 +16,17 @@ from collections.abc import Callable
 import paho.mqtt.client as mqtt
 
 from .config import Config
+from .emergency import EmergencyParams, ProximityDetector
 from .phases import GreenPolicy, PhaseController, Timing, start_phase_for
-from .protocol import build_cmd, topic
+from .protocol import ROAD_GROUP, build_cmd, topic
 
 log = logging.getLogger("semaphor_edge")
 
 # Firmware volta ao ciclo local após 10 s sem comando (COMMAND_TIMEOUT_MS).
 ESP32_TIMEOUT_S = 10.0
+
+# Recebe o instante e devolve o grupo ("A"/"B") que deve ter prioridade agora, ou None.
+PrioritySource = Callable[[float], str | None]
 
 
 class Runner:
@@ -29,6 +34,8 @@ class Runner:
 
     Antes de começar, espera até `wait_state_s` pelo `state` retido do ESP32 para
     assumir o controle sem cortar um verde (ver phases.start_phase_for).
+
+    `priority(now)`, se dado, é consultado a cada passo (veículo de emergência).
     """
 
     def __init__(
@@ -39,12 +46,14 @@ class Runner:
         heartbeat_s: float = 1.0,
         green_policy: GreenPolicy | None = None,
         wait_state_s: float = 2.0,
+        priority: PrioritySource | None = None,
     ) -> None:
         if not 0 < heartbeat_s < ESP32_TIMEOUT_S / 2:
             raise ValueError(f"heartbeat deve estar entre 0 e {ESP32_TIMEOUT_S / 2} s")
         self._publish = publish
         self._timing = timing
         self._green_policy = green_policy
+        self._priority = priority
         self.heartbeat_s = heartbeat_s
         self._created = now
         self._wait_state_s = wait_state_s
@@ -76,17 +85,19 @@ class Runner:
             if not self._state_seen and now - self._created < self._wait_state_s:
                 return
             start = start_phase_for(self._initial_roads)
-            self.controller = PhaseController(now, self._timing, self._green_policy, start)
-            self._log_phase()
+            self._new_controller(now, start)
             changed = True
         elif self._resync_roads is not None:
             roads, self._resync_roads = self._resync_roads, None
             start = start_phase_for(roads)
             log.warning("ESP32 fora do modo remote; retomando a partir de %s", start.name)
-            self.controller = PhaseController(now, self._timing, self._green_policy, start)
-            self._log_phase()
+            self._new_controller(now, start)
             changed = True
         else:
+            group = self._priority(now) if self._priority else None
+            if group != self.controller.priority:
+                _log_priority(group)
+                self.controller.set_priority(group)
             changed = self.controller.update(now)
             if changed:
                 self._log_phase()
@@ -98,9 +109,25 @@ class Runner:
             if not self.recent_roads or self.recent_roads[-1] != roads:
                 self.recent_roads = [*self.recent_roads, roads][-2:]
 
+    def _new_controller(self, now: float, start) -> None:
+        group = self._priority(now) if self._priority else None
+        if group:
+            _log_priority(group)
+        self.controller = PhaseController(now, self._timing, self._green_policy, start, group)
+        self._log_phase()
+
     def _log_phase(self) -> None:
         c = self.controller
-        log.info("fase %-11s %4.1f s  %s", c.phase.name, c.phase_duration, c.roads)
+        duration = "segurado" if c.holding else f"{c.phase_duration:4.1f} s"
+        log.info("fase %-11s %8s  %s", c.phase.name, duration, c.roads)
+
+
+def _log_priority(group: str | None) -> None:
+    if group is None:
+        log.info("emergência encerrada; retomando o ciclo")
+    else:
+        roads = "/".join(r for r, g in ROAD_GROUP.items() if g == group)
+        log.warning("EMERGÊNCIA: prioridade para a via %s (%s)", group, roads)
 
 
 class StateMonitor:
@@ -161,9 +188,11 @@ def run(
     green_policy: GreenPolicy | None = None,
     tick_s: float = 0.05,
     on_tick: Callable[[float, dict[str, str]], None] | None = None,
+    emergency: EmergencyParams | None = None,
 ) -> None:
     """Roda até Ctrl+C. `on_tick(now, roads)` é chamado a cada volta com o estado atual
-    das vias (usado para avançar o tráfego simulado)."""
+    das vias (usado para avançar o tráfego simulado). Com `emergency`, escaneia Bluetooth e dá
+    prioridade à via da ambulância quando o celular chega perto."""
     cmd_topic = topic(cfg.intersection_id, "cmd")
     state_topic = topic(cfg.intersection_id, "state")
     status_topic = topic(cfg.intersection_id, "status")
@@ -178,7 +207,8 @@ def run(
         if client.is_connected():
             client.publish(cmd_topic, payload, qos=1)
 
-    runner = Runner(publish, time.monotonic(), timing, heartbeat_s, green_policy)
+    scanner, priority = _start_emergency(emergency) if emergency else (None, None)
+    runner = Runner(publish, time.monotonic(), timing, heartbeat_s, green_policy, priority=priority)
 
     def on_connect(c, _userdata, _flags, reason_code, _props) -> None:
         if reason_code.is_failure:
@@ -226,5 +256,48 @@ def run(
         log.info("encerrando; o ESP32 volta ao ciclo local em ~%.0f s", ESP32_TIMEOUT_S)
     finally:
         stopping = True
+        if scanner:
+            scanner.stop()
         client.disconnect()
         client.loop_stop()
+
+
+def _start_emergency(params: EmergencyParams):
+    """Liga o scanner BLE ao detector. Se o Bluetooth falhar, o controlador segue sem prioridade."""
+    from .ble import BleScanner
+
+    detector = ProximityDetector(params)
+    scanner = BleScanner(
+        lambda _name, _addr, rssi: detector.observe(rssi, time.monotonic()), params.name
+    )
+    scanner.start()
+    log.info(
+        "emergência: procurando %r (via %s), perto >= %.0f dBm, longe < %.0f dBm, máx. %.0f s",
+        params.name,
+        params.road,
+        params.enter_dbm,
+        params.exit_dbm,
+        params.max_hold_s,
+    )
+    near, group = False, None
+
+    def priority(now: float) -> str | None:
+        nonlocal near, group
+        if near != detector.active(now):
+            near = not near
+            rssi = detector.smoothed
+            log.info(
+                "celular %r %s (RSSI médio %s)",
+                params.name,
+                "PERTO" if near else "longe",
+                f"{rssi:.0f} dBm" if rssi is not None else "sem sinal",
+            )
+        previous, group = group, detector.requested_group(now)
+        if near and previous and group is None:
+            log.warning(
+                "emergência passou de %.0f s; afaste o celular para pedir de novo",
+                params.max_hold_s,
+            )
+        return group
+
+    return scanner, priority

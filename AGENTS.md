@@ -35,11 +35,14 @@ edge/
     traffic.py              VehicleCounter (interface), SimulatedTraffic (filas e espera), parse_arrivals()
     policy.py               QueueParams, QueuePolicy: verde = maior fila × s/veículo, entre mín. e máx.
     simulation.py           simulate()/compare(): ciclo fixo × fila em tempo simulado (sem MQTT)
-    cli.py                  semaphor-edge run [--simulado] | simular | monitor | set VIA=ESTADO...
-  tests/                    test_protocol.py, test_phases.py, test_runner.py, test_traffic_policy.py
+    emergency.py            EmergencyParams, ProximityDetector: RSSI -> pedido de prioridade (lógica pura)
+    ble.py                  BleScanner: scan BLE (bleak) numa thread; único módulo que importa bleak
+    cli.py                  semaphor-edge run [--simulado] [--ambulancia] | simular | ble-scan | monitor | set
+  tests/                    test_protocol, test_phases, test_runner, test_traffic_policy, test_emergency
 infra/mosquitto/            config do broker do Docker (notebook)
 docker-compose.yml          broker local para desenvolver sem o Pi
-docs/                       mqtt-topics.md (contrato), testando-esp32.md (testes), algoritmo-de-fila.md, BACKLOG.md
+docs/                       mqtt-topics.md (contrato), testando-esp32.md, algoritmo-de-fila.md,
+                            veiculo-de-emergencia.md, BACKLOG.md
 .github/workflows/ci.yml    lint + testes do edge e build do firmware
 Makefile                    todos os comandos do dia a dia
 ```
@@ -59,6 +62,8 @@ Sempre use o Makefile; ele aponta para `edge/.venv` (o `pio` também está lá, 
 | `make broker` | Sobe o Mosquitto via Docker no notebook |
 | `make run` | Controlador de fases: Pi comanda o ESP32 (tempos do `edge/.env`), heartbeat de 1 s. `make demo` é apelido |
 | `make run-sim` | `run` com tráfego simulado e algoritmo de fila (verde dinâmico, 3–15 s) |
+| `make run-amb` | `run --ambulancia`: prioridade para a ambulância (celular por Bluetooth, `EMERGENCY_*` no `.env`) |
+| `make ble-scan` | Calibração: RSSI do celular da ambulância (`ARGS=--todos` lista todos os dispositivos) |
 | `make simular` | Compara ciclo fixo × algoritmo de fila offline (tempo médio de espera), ~1 s |
 | `make monitor` | Assina `semaphor/<id>/#` e imprime tudo |
 
@@ -117,6 +122,13 @@ em `config.h`. Mantenha os dois iguais, a menos que a diferença seja intenciona
 policy e compare com `simulation.compare()` / `make simular`. Não mexa na sequência de fases (amarelo e
 vermelho geral) nem na retomada segura (`start_phase_for`): a alternância A/B é o que garante o anti-inanição.
 Parâmetros no `.env`: `MIN_GREEN_S`, `MAX_GREEN_S`, `SEC_PER_VEHICLE`, `ARRIVALS`.
+
+**Veículo de emergência** (explicação em [docs/veiculo-de-emergencia.md](docs/veiculo-de-emergencia.md)):
+o `Runner` recebe `priority(now) -> "A" | "B" | None` e chama `PhaseController.set_priority()`. A preempção só
+mexe no verde (segura o da via pedida, encerra o da outra e escolhe o próximo verde); amarelo e vermelho geral
+mantêm a duração cheia. Qualquer mudança aí precisa manter `test_random_priority_never_breaks_safety` passando.
+Outra fonte de pedido (ex.: botão, MQTT) é só outra função `priority`. O limite de tempo do pedido fica em
+`ProximityDetector`, não no controlador, para sobreviver à ressincronização. Não há mudança no protocolo MQTT.
 
 **Nova fonte de contagem (ex.: câmera, E4):** implemente `VehicleCounter.counts() -> dict[str, int]` e passe
 para `QueuePolicy` no lugar do `SimulatedTraffic`.
@@ -181,6 +193,9 @@ Feito e testado com hardware:
 - Broker no Pi (`make setup-pi`) e ciclo completo Pi → ESP32 → Pi validado.
 - Documentação: README (arquitetura), contrato MQTT, tutorial de testes do ESP32.
 
+Feito e testado sem hardware (falta testar na maquete, E8.4): prioridade para veículo de emergência por
+Bluetooth (`make run-amb`, `make ble-scan`).
+
 Ainda não verificado: o cenário de queda (`status offline` via Last Will) e o CI no GitHub.
 
 Limitações conhecidas:
@@ -189,6 +204,7 @@ Limitações conhecidas:
 - `mqtt.connect()` pode bloquear ~alguns segundos se o broker não responder, atrasando a fase do ciclo local.
 - A contagem de veículos ainda é simulada (`run --simulado`); a câmera vem no E4. O `run` não roda como serviço (E5).
 - Broker anônimo e sem TLS.
+- Prioridade de emergência sem autenticação: qualquer aparelho que anuncie `EMERGENCY_NAME` ganha o verde.
 
 ## Próximos passos
 

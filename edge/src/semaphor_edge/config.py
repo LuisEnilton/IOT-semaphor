@@ -26,6 +26,12 @@ class Config:
     max_green_s: float = 15.0
     sec_per_vehicle: float = 1.0
     arrivals: str = "N=0.35,S=0.3,L=0.1,O=0.1"
+    emergency_name: str = "AMB-1"
+    emergency_road: str = "N"
+    emergency_enter_dbm: float = -60.0
+    emergency_exit_dbm: float = -72.0
+    emergency_lost_s: float = 3.0
+    emergency_max_s: float = 30.0
 
     @classmethod
     def load(cls) -> "Config":
@@ -42,4 +48,10 @@ class Config:
             max_green_s=float(os.getenv("MAX_GREEN_S", "15")),
             sec_per_vehicle=float(os.getenv("SEC_PER_VEHICLE", "1")),
             arrivals=os.getenv("ARRIVALS", "N=0.35,S=0.3,L=0.1,O=0.1"),
+            emergency_name=os.getenv("EMERGENCY_NAME", "AMB-1"),
+            emergency_road=os.getenv("EMERGENCY_ROAD", "N").upper(),
+            emergency_enter_dbm=float(os.getenv("EMERGENCY_ENTER_DBM", "-60")),
+            emergency_exit_dbm=float(os.getenv("EMERGENCY_EXIT_DBM", "-72")),
+            emergency_lost_s=float(os.getenv("EMERGENCY_LOST_S", "3")),
+            emergency_max_s=float(os.getenv("EMERGENCY_MAX_S", "30")),
         )
