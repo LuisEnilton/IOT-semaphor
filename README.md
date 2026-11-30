@@ -98,6 +98,13 @@ Com `make run-sim`, o Pi usa o **verde dinâmico**: ao abrir uma via, dá tempo 
 21 s sem verde. Por enquanto as filas vêm de um **tráfego simulado** (`ARRIVALS` no `edge/.env`); a câmera
 (visão computacional) vai fornecer a contagem real pela mesma interface (`VehicleCounter`).
 
+### Visão computacional
+
+A câmera do Pi fica sobre a maquete. `make calibrar` abre a câmera ao vivo para posicionar a câmera e, com a maquete **vazia**, acha sozinho as
+4 vias e as faixas de chegada (pelas quadras e pelo tracejado), sem desenhar regiões à mão. `make contar` conta os
+carrinhos em cada faixa de chegada, sem rede neural (~30–50 ms por leitura no Pi 5). Ainda não está ligado ao
+`run`. Estudo de viabilidade e limitações: [docs/visao-viabilidade.md](docs/visao-viabilidade.md).
+
 `make simular` compara o ciclo fixo com o algoritmo em tempo simulado, pelo **tempo médio de espera por
 veículo**. No cenário com a via A mais carregada, a espera cai de ~58 s para ~9 s.
 Explicação completa, garantias de segurança e resultados: [docs/algoritmo-de-fila.md](docs/algoritmo-de-fila.md).

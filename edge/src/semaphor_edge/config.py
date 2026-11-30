@@ -26,6 +26,11 @@ class Config:
     max_green_s: float = 15.0
     sec_per_vehicle: float = 1.0
     arrivals: str = "N=0.35,S=0.3,L=0.1,O=0.1"
+    vision_model: str = "yolo26n_ncnn_model"
+    vision_classes: str = ""
+    vision_conf: float = 0.25
+    vision_imgsz: int = 640
+    vision_smooth: int = 5
 
     @classmethod
     def load(cls) -> "Config":
@@ -42,4 +47,9 @@ class Config:
             max_green_s=float(os.getenv("MAX_GREEN_S", "15")),
             sec_per_vehicle=float(os.getenv("SEC_PER_VEHICLE", "1")),
             arrivals=os.getenv("ARRIVALS", "N=0.35,S=0.3,L=0.1,O=0.1"),
+            vision_model=os.getenv("VISION_MODEL", "yolo26n_ncnn_model"),
+            vision_classes=os.getenv("VISION_CLASSES", ""),
+            vision_conf=float(os.getenv("VISION_CONF", "0.25")),
+            vision_imgsz=int(os.getenv("VISION_IMGSZ", "640")),
+            vision_smooth=int(os.getenv("VISION_SMOOTH", "5")),
         )

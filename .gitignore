@@ -8,6 +8,8 @@ __pycache__/
 .pio/
 # Segredos / config local
 .env
+# Visão: calibração e imagens locais
+edge/calibracao/
 firmware/include/secrets.h
 # Editor / SO
 .DS_Store

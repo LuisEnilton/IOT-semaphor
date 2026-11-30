@@ -1,14 +1,15 @@
-.PHONY: setup setup-pi broker lint test fw-build fw-upload fw-test fw-monitor monitor run run-sim simular demo
+.PHONY: setup setup-pi broker lint test fw-build fw-upload fw-test fw-monitor monitor run run-sim simular demo \
+	calibrar contar
 VENV := $(CURDIR)/edge/.venv
 
 setup:        ## notebook: venv isolado + dependências
-	python3 -m venv $(VENV) && $(VENV)/bin/pip install -U pip && $(VENV)/bin/pip install -e "edge[dev]"
+	python3 -m venv $(VENV) && $(VENV)/bin/pip install -U pip && $(VENV)/bin/pip install -e "edge[dev,vision]"
 	@test -f edge/.env || cp edge/.env.example edge/.env
 	@test -f firmware/include/secrets.h || cp firmware/include/secrets.example.h firmware/include/secrets.h
 
 setup-pi:     ## Raspberry Pi: venv com acesso aos pacotes do apt (picamera2/libcamera)
 	sudo apt install -y mosquitto mosquitto-clients python3-picamera2
-	python3 -m venv --system-site-packages $(VENV) && $(VENV)/bin/pip install -e "edge[dev]"
+	python3 -m venv --system-site-packages $(VENV) && $(VENV)/bin/pip install -e "edge[dev,vision]"
 	@test -f edge/.env || cp edge/.env.example edge/.env
 	printf 'listener 1883\nallow_anonymous true\n' | sudo tee /etc/mosquitto/conf.d/dev.conf
 	sudo systemctl enable --now mosquitto && sudo systemctl restart mosquitto
@@ -37,3 +38,7 @@ run-sim:      ## controlador com tráfego simulado e algoritmo de fila (verde di
 simular:      ## compara ciclo fixo x algoritmo de fila (offline, ~1 min)
 	cd edge && $(VENV)/bin/semaphor-edge simular
 demo: run     ## nome antigo do run
+calibrar:     ## visão: câmera ao vivo para posicionar; maquete VAZIA, "s" salva as vias em edge/calibracao/
+	cd edge && $(VENV)/bin/semaphor-edge calibrar --ao-vivo
+contar:       ## visão: janela ao vivo com a fila de cada via (f salva foto, q sai); requer make calibrar
+	cd edge && $(VENV)/bin/semaphor-edge contar --ao-vivo

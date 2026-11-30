@@ -35,11 +35,15 @@ edge/
     traffic.py              VehicleCounter (interface), SimulatedTraffic (filas e espera), parse_arrivals()
     policy.py               QueueParams, QueuePolicy: verde = maior fila × s/veículo, entre mín. e máx.
     simulation.py           simulate()/compare(): ciclo fixo × fila em tempo simulado (sem MQTT)
-    cli.py                  semaphor-edge run [--simulado] | simular | monitor | set VIA=ESTADO...
-  tests/                    test_protocol.py, test_phases.py, test_runner.py, test_traffic_policy.py
+    lanes.py                visão: detect_layout() acha as 4 vias na foto da maquete vazia (sem ROI manual)
+    vision.py               visão: Calibration (salva/carrega), LaneCounter, Camera (picamera2), CameraCounter
+    cli.py                  semaphor-edge run [--simulado] | simular | monitor | set VIA=ESTADO... | calibrar | contar
+  tests/                    test_protocol.py, test_phases.py, test_runner.py, test_traffic_policy.py, test_vision.py
+  experiments/visao/        protótipo e avaliação de viabilidade da visão (cenas sintéticas; não é o pacote)
 infra/mosquitto/            config do broker do Docker (notebook)
 docker-compose.yml          broker local para desenvolver sem o Pi
-docs/                       mqtt-topics.md (contrato), testando-esp32.md (testes), algoritmo-de-fila.md, BACKLOG.md
+docs/                       mqtt-topics.md (contrato), testando-esp32.md (testes), algoritmo-de-fila.md,
+                            visao-viabilidade.md (estudo da visão), BACKLOG.md
 .github/workflows/ci.yml    lint + testes do edge e build do firmware
 Makefile                    todos os comandos do dia a dia
 ```
@@ -61,6 +65,8 @@ Sempre use o Makefile; ele aponta para `edge/.venv` (o `pio` também está lá, 
 | `make run-sim` | `run` com tráfego simulado e algoritmo de fila (verde dinâmico, 3–15 s) |
 | `make simular` | Compara ciclo fixo × algoritmo de fila offline (tempo médio de espera), ~1 s |
 | `make monitor` | Assina `semaphor/<id>/#` e imprime tudo |
+| `make calibrar` | Visão: janela com a câmera ao vivo e as vias achadas a cada quadro, para posicionar a câmera; com a maquete **vazia**, `s` salva em `edge/calibracao/` (`r` gira rótulos, `q` sai). Sem tela: `semaphor-edge calibrar` |
+| `make contar` | Visão: janela ao vivo com as caixas do **YOLO** (`VISION_MODEL`) e a fila de cada via (`--detector classico` = sem rede neural); `f` salva foto em `edge/calibracao/fotos/`, `q` sai. Sem tela: `semaphor-edge contar` (só terminal) |
 
 **Antes de concluir qualquer mudança:** `make lint test` (Python) e `make fw-build` (firmware).
 O CI roda exatamente isso.
@@ -119,7 +125,15 @@ vermelho geral) nem na retomada segura (`start_phase_for`): a alternância A/B �
 Parâmetros no `.env`: `MIN_GREEN_S`, `MAX_GREEN_S`, `SEC_PER_VEHICLE`, `ARRIVALS`.
 
 **Nova fonte de contagem (ex.: câmera, E4):** implemente `VehicleCounter.counts() -> dict[str, int]` e passe
-para `QueuePolicy` no lugar do `SimulatedTraffic`.
+para `QueuePolicy` no lugar do `SimulatedTraffic`. A câmera já tem `vision.CameraCounter`, ainda não ligado
+ao `run`: a leitura leva ~30–50 ms, então rode-a numa thread e deixe o controlador ler a última contagem,
+para não atrasar o heartbeat (regra 3).
+
+**Visão (calibrar/contar):** `lanes.py` e `vision.py` importam OpenCV no topo; a CLI só os importa dentro
+de `cmd_calibrar`/`cmd_contar`, para os outros comandos não dependerem do extra `vision`. Os testes de visão
+usam uma maquete sintética desenhada em `tests/test_vision.py` (com `importorskip("cv2")`); o CI instala o
+`opencv-python-headless`. Mudou a heurística? Rode também `edge/experiments/visao/avalia_*.py`
+(robustez em centenas de cenas) e compare com os números de `docs/visao-viabilidade.md`.
 
 **Novo estado de luz** (ex.: `flash_red`): adicione ao enum `LightState` e a `STATE_NAMES` em `main.cpp`,
 trate em `render()` (sempre via `showColor()`), adicione a `STATES` em `protocol.py`, decida se ele conta
@@ -187,7 +201,10 @@ Limitações conhecidas:
 
 - `onMessage()` no firmware não verifica o tópico (só há um assinado hoje).
 - `mqtt.connect()` pode bloquear ~alguns segundos se o broker não responder, atrasando a fase do ciclo local.
-- A contagem de veículos ainda é simulada (`run --simulado`); a câmera vem no E4. O `run` não roda como serviço (E5).
+- O `run` ainda usa contagem simulada (`run --simulado`); a contagem pela câmera (`make contar`) existe, mas não
+  está ligada ao controlador nem foi validada na maquete real (E4.3). O `run` não roda como serviço (E5).
+- Com o enquadramento atual da câmera cabem só 1–2 carrinhos por faixa de chegada (ver
+  `docs/visao-viabilidade.md`, seção 3).
 - Broker anônimo e sem TLS.
 
 ## Próximos passos
@@ -198,9 +215,9 @@ Resumo:
 1. ~~Controlador de fases~~ (feito: `make run`). Tempos mantidos em 5/2/1 s (decisão D1).
 2. ~~Contagem simulada~~ e 3. ~~Algoritmo de fila~~ (feitos: `make run-sim`, `make simular`; resultados no BACKLOG, E3.3).
 4. **Serviço no Pi:** unit systemd para o `semaphor-edge run` iniciar no boot (E5).
-5. **Visão computacional:** captura com picamera2 e detecção de veículos (OpenCV clássico como primeiro
-   passo; YOLO via NCNN depois, provavelmente com fine-tuning para os carrinhos da maquete), implementando a
-   mesma interface do item 2.
+5. **Visão computacional:** vias automáticas e contador clássico prontos (`make calibrar`, `make contar`;
+   estudo em `docs/visao-viabilidade.md`). Falta: validar na maquete real (E4.3), decidir o enquadramento e
+   ligar o `CameraCounter` ao `run`. O YOLO COCO não detecta os carrinhos; YOLO só com fine-tuning (E4.4).
 6. **Qualidade:** filtro de tópico no firmware, testes da CLI.
 7. **Rede e segurança:** rede da UFPI (decisão D2): reserva de IP do Pi na TI (R1); autenticação no Mosquitto
    se sair da rede de desenvolvimento.
