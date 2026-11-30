@@ -11,6 +11,13 @@ __pycache__/
 # Visão: calibração e imagens locais
 edge/calibracao/
 firmware/include/secrets.h
+edge/rois.json
+# Modelos e datasets de visão (pesados; baixe/exporte localmente)
+*.pt
+*_ncnn_model/
+datasets/
+runs/
+snapshots/
 # Editor / SO
 .DS_Store
 .vscode/*

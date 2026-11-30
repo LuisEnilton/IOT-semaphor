@@ -1,5 +1,5 @@
-.PHONY: setup setup-pi broker lint test fw-build fw-upload fw-test fw-monitor monitor run run-sim simular demo \
-	calibrar contar
+.PHONY: setup setup-pi setup-vision vision-export broker lint test fw-build fw-upload fw-test \
+	fw-monitor monitor run run-sim simular demo calibrar contar count snapshot
 VENV := $(CURDIR)/edge/.venv
 
 setup:        ## notebook: venv isolado + dependências
@@ -13,6 +13,13 @@ setup-pi:     ## Raspberry Pi: venv com acesso aos pacotes do apt (picamera2/lib
 	@test -f edge/.env || cp edge/.env.example edge/.env
 	printf 'listener 1883\nallow_anonymous true\n' | sudo tee /etc/mosquitto/conf.d/dev.conf
 	sudo systemctl enable --now mosquitto && sudo systemctl restart mosquitto
+
+setup-vision: ## Raspberry Pi: OpenCV + Ultralytics (YOLO26) no venv e copia o modelo de ROIs
+	$(VENV)/bin/pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu  # sem CUDA
+	$(VENV)/bin/pip install -e "edge[dev,vision,yolo]"
+	@test -f edge/rois.json || cp edge/rois.example.json edge/rois.json
+vision-export: ## baixa o YOLO26n e exporta para NCNN (formato mais rápido no CPU do Pi)
+	cd edge && $(VENV)/bin/yolo export model=yolo26n.pt format=ncnn imgsz=640
 
 broker:       ## broker local via Docker (notebook)
 	docker compose up -d
@@ -42,3 +49,7 @@ calibrar:     ## visão: câmera ao vivo para posicionar; maquete VAZIA, "s" sal
 	cd edge && $(VENV)/bin/semaphor-edge calibrar --ao-vivo
 contar:       ## visão: janela ao vivo com a fila de cada via (f salva foto, q sai); requer make calibrar
 	cd edge && $(VENV)/bin/semaphor-edge contar --ao-vivo
+count:        ## visão: YOLO com ROIs manuais (rois.json), janela; q sai
+	cd edge && $(VENV)/bin/semaphor-edge count --show
+snapshot:     ## salva um frame da câmera em edge/snapshots/
+	cd edge && $(VENV)/bin/semaphor-edge snapshot

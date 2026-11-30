@@ -5,14 +5,16 @@
 - LaneCounter: conta veículos por faixa de chegada sem rede neural ("modelo de pista"): é veículo o
   que tem textura, saturação acima da pista ou é bem mais escuro que ela; o tracejado é descontado.
   Cada mancha conta comprimento / comprimento de um carro (carros encostados contam 2).
+- YoloDetector: Ultralytics YOLO (extra `yolo`) com rastreamento ByteTrack e memória (TrackHold).
+  YoloLaneCounter conta as caixas nas faixas da calibração (comando `contar`); YoloCounter conta nas
+  ROIs manuais de rois.json (comando `count`).
 - Camera / CameraCounter: picamera2 (só no Pi, vem do apt). CameraCounter implementa VehicleCounter.
 
-Depende do extra `vision` (OpenCV). Estudo e números: docs/visao-viabilidade.md.
+Depende do extra `vision` (OpenCV). Estudos: docs/visao.md e docs/visao-viabilidade.md.
 """
 
 import json
-import statistics
-from collections import deque
+import tempfile
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -20,6 +22,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from .counting import Polygon, Smoother, TrackHold, anchor, count_by_roi
 from .lanes import ROAD_COLORS, Layout, ascii_text, draw_layout, texture_cv
 from .protocol import ROADS
 
@@ -177,11 +180,11 @@ class LaneCounter:
         return counts, fg
 
 
-Box = tuple[float, float, float, float, float, str]  # x1, y1, x2, y2, confiança, classe
+Detection = tuple[float, float, float, float, float, str]  # x1, y1, x2, y2, confiança, classe
 
 
 def count_boxes(
-    boxes: Sequence[Box], calib: Calibration, max_side_frac: float = 1.2
+    boxes: Sequence[Detection], calib: Calibration, max_side_frac: float = 1.2
 ) -> dict[str, int]:
     """Cada caixa conta para a via cuja faixa de chegada contém o centro dela (câmera de cima).
 
@@ -202,52 +205,84 @@ def count_boxes(
     return counts
 
 
-class Smoother:
-    """Mediana das últimas `window` contagens por via: a fila não pisca quando o detector falha."""
+# Limiar mínimo que o rastreador recebe: detecções fracas só servem para manter quem já é seguido.
+TRACK_LOW_CONF = 0.1
 
-    def __init__(self, window: int = 5) -> None:
-        self.hist = {r: deque(maxlen=max(1, window)) for r in ROADS}
 
-    def update(self, counts: dict[str, int]) -> dict[str, int]:
-        for r in ROADS:
-            self.hist[r].append(counts.get(r, 0))
-        return {r: int(round(statistics.median(self.hist[r]))) for r in ROADS}
+def _write_tracker_cfg(conf: float, buffer_frames: int) -> str:
+    """YAML do ByteTrack com histerese: entra com `conf`, se mantém com TRACK_LOW_CONF.
+
+    O caminho é fixo por configuração (sobrescrito a cada execução), então não acumula arquivos.
+    """
+    cfg = {
+        "tracker_type": "bytetrack",
+        "track_high_thresh": conf,  # 1ª associação (detecções confiáveis)
+        "track_low_thresh": min(TRACK_LOW_CONF, conf),  # 2ª associação: só para tracks existentes
+        "new_track_thresh": conf,  # para começar a contar um objeto novo
+        "track_buffer": buffer_frames,  # frames em que um track perdido ainda pode ser retomado
+        "match_thresh": 0.8,
+        "fuse_score": True,
+    }
+    path = Path(tempfile.gettempdir()) / f"semaphor-bytetrack-{conf:g}-{buffer_frames}.yaml"
+    path.write_text("".join(f"{k}: {v}\n" for k, v in cfg.items()))
+    return str(path)
 
 
 class YoloDetector:
-    """Ultralytics YOLO (NCNN recomendado no Pi). Depende do extra `yolo`."""
+    """Ultralytics YOLO (NCNN recomendado no Pi). Depende do extra `yolo`.
+
+    Com track=True: NMS agnóstico, rastreamento ByteTrack (só conta objeto confirmado, com histerese
+    de confiança) e TrackHold (objeto rastreado continua por `hold_frames` frames sem detecção).
+    """
 
     def __init__(
-        self, model: str, classes: Sequence[str] = (), conf: float = 0.25, imgsz: int = 640
+        self,
+        model: str,
+        classes: Sequence[str] = (),
+        conf: float = 0.25,
+        imgsz: int = 640,
+        track: bool = True,
+        hold_frames: int = 5,
     ) -> None:
         try:
             from ultralytics import YOLO
         except ImportError:
             raise RuntimeError(
-                "ultralytics não instalado: edge/.venv/bin/pip install -e 'edge[yolo]'"
+                "ultralytics não instalado: rode 'make setup-vision' (ver docs/visao.md)"
             ) from None
         self.model = YOLO(model, task="detect")
-        self.conf, self.imgsz = conf, imgsz
+        self.conf, self.imgsz, self.track = conf, imgsz, track
         names = {n: i for i, n in self.model.names.items()}
         missing = [c for c in classes if c not in names]
         if missing:
             raise ValueError(f"classes desconhecidas pelo modelo {model}: {missing}")
         self.class_ids = [names[c] for c in classes] or None  # vazio = todas as classes
+        self.hold = TrackHold(hold_frames)
+        self.tracker_cfg = _write_tracker_cfg(conf, max(30, 2 * hold_frames)) if track else None
 
-    def detect(self, frame: np.ndarray) -> list[Box]:
-        r = self.model.predict(
+    def detect(self, frame: np.ndarray) -> list[Detection]:
+        common = dict(imgsz=self.imgsz, classes=self.class_ids, agnostic_nms=True, verbose=False)
+        if not self.track:
+            r = self.model.predict(frame, conf=self.conf, **common)[0]
+            return self._detections(r)
+        r = self.model.track(
             frame,
-            imgsz=self.imgsz,
-            conf=self.conf,
-            classes=self.class_ids,
-            agnostic_nms=True,
-            verbose=False,
+            conf=min(TRACK_LOW_CONF, self.conf),
+            persist=True,
+            tracker=self.tracker_cfg,
+            **common,
         )[0]
+        ids = r.boxes.id
+        tracks = []
+        if ids is not None:  # None quando nenhum objeto está confirmado neste frame
+            tracks = list(zip(ids.int().tolist(), self._detections(r), strict=True))
+        return self.hold.update(tracks)
+
+    def _detections(self, r) -> list[Detection]:
+        b, s, c = r.boxes.xyxy.tolist(), r.boxes.conf.tolist(), r.boxes.cls.tolist()
         return [
-            (*map(float, b), float(s), self.model.names[int(c)])
-            for b, s, c in zip(
-                r.boxes.xyxy.tolist(), r.boxes.conf.tolist(), r.boxes.cls.tolist(), strict=True
-            )
+            (*map(float, box), float(conf), self.model.names[int(cls)])
+            for box, conf, cls in zip(b, s, c, strict=True)
         ]
 
 
@@ -258,12 +293,12 @@ class YoloLaneCounter:
         self.calib, self.detector = calib, detector
         self.smoother = Smoother(smooth)
 
-    def count(self, frame: np.ndarray) -> tuple[dict[str, int], list[Box]]:
+    def count(self, frame: np.ndarray) -> tuple[dict[str, int], list[Detection]]:
         boxes = self.detector.detect(frame)
         return self.smoother.update(count_boxes(boxes, self.calib)), boxes
 
 
-def draw_boxes(img: np.ndarray, boxes: Sequence[Box]) -> np.ndarray:
+def draw_boxes(img: np.ndarray, boxes: Sequence[Detection]) -> np.ndarray:
     for x1, y1, x2, y2, conf, name in boxes:
         p1, p2 = (int(x1), int(y1)), (int(x2), int(y2))
         cv2.rectangle(img, p1, p2, (255, 255, 255), 2)
@@ -279,6 +314,63 @@ def draw_boxes(img: np.ndarray, boxes: Sequence[Box]) -> np.ndarray:
             1,
             cv2.LINE_AA,
         )
+    return img
+
+
+class YoloCounter:
+    """VehicleCounter com câmera + YOLO e ROIs manuais (rois.json), para o comando `count`.
+
+    Uma caixa conta para a via cuja ROI contém o seu ponto de apoio (centro da base da caixa).
+    """
+
+    def __init__(
+        self,
+        model_path: str,
+        rois: dict[str, Polygon],
+        classes: Sequence[str],
+        conf: float = 0.25,
+        imgsz: int = 640,
+        smooth_window: int = 9,
+        track: bool = True,
+        hold_frames: int = 5,
+        camera: "Camera | None" = None,
+    ) -> None:
+        self.detector = YoloDetector(model_path, classes, conf, imgsz, track, hold_frames)
+        self.rois = rois
+        self.camera = camera or Camera()
+        self.smoother = Smoother(smooth_window)
+        self.last_frame: np.ndarray | None = None
+        self.last_boxes: list[tuple[float, float, float, float]] = []
+
+    def detect(self, frame: np.ndarray) -> list[tuple[float, float, float, float]]:
+        return [d[:4] for d in self.detector.detect(frame)]
+
+    def counts(self) -> dict[str, int]:
+        self.last_frame = self.camera.read()
+        self.last_boxes = self.detect(self.last_frame)
+        return self.smoother.update(count_by_roi(self.last_boxes, self.rois))
+
+    def close(self) -> None:
+        self.camera.close()
+
+
+def draw_rois(frame: np.ndarray, rois: dict[str, Polygon], boxes, counts: dict[str, int]):
+    """Desenha ROIs manuais, caixas e contagem sobre uma cópia do frame (para calibrar as ROIs)."""
+    img = frame.copy()
+    for road, poly in rois.items():
+        color = ROAD_COLORS.get(road, (255, 255, 255))
+        pts = np.array(poly, dtype=np.int32)
+        cv2.polylines(img, [pts], isClosed=True, color=color, thickness=2)
+        x, y = pts[0]
+        org = (int(x), int(y) - 6)
+        cv2.putText(
+            img, f"{road}: {counts.get(road, 0)}", org, cv2.FONT_HERSHEY_SIMPLEX, 0.6, color, 2
+        )
+    for box in boxes:
+        x1, y1, x2, y2 = map(int, box[:4])
+        cv2.rectangle(img, (x1, y1), (x2, y2), (255, 255, 255), 1)
+        ax, ay = map(int, anchor(box[:4]))
+        cv2.circle(img, (ax, ay), 4, (0, 255, 255), -1)
     return img
 
 
@@ -351,7 +443,7 @@ def draw_live_counts(
     counts: dict[str, int],
     fg: np.ndarray | None = None,
     ms: float | None = None,
-    boxes: Sequence[Box] | None = None,
+    boxes: Sequence[Detection] | None = None,
 ) -> np.ndarray:
     """Tela da contagem ao vivo: draw_counts (+ caixas do YOLO) + barra com a fila de cada via."""
     img = draw_counts(frame, calib, counts, fg)
