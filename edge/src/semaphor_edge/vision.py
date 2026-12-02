@@ -183,20 +183,35 @@ class LaneCounter:
 Detection = tuple[float, float, float, float, float, str]  # x1, y1, x2, y2, confiança, classe
 
 
-def count_boxes(
-    boxes: Sequence[Detection], calib: Calibration, max_side_frac: float = 1.2
-) -> dict[str, int]:
-    """Cada caixa conta para a via cuja faixa de chegada contém o centro dela (câmera de cima).
+def car_boxes(
+    boxes: Sequence[Detection],
+    calib: Calibration,
+    max_side_frac: float = 1.2,
+    min_side_frac: float = 0.25,
+    max_short_frac: float = 0.45,
+) -> list[Detection]:
+    """Só as caixas com tamanho de carrinho, em frações da largura da via (carrinho ~0,6 × 0,3).
 
-    Caixas com lado maior que `max_side_frac` × largura da via são ignoradas: com todas as classes
-    ligadas, o modelo às vezes vê a maquete inteira como "mesa" ou "geladeira".
+    O nome da classe é ignorado (o detector "qualquer objeto" dá nomes sem sentido ao carrinho).
+    Lado maior acima de `max_side_frac` é a maquete/mesa; abaixo de `min_side_frac`, um traço do
+    tracejado; lado menor acima de `max_short_frac`, um trecho de pista ou quadra visto como objeto.
     """
+    max_side = max_side_frac * calib.width
+    min_side = min_side_frac * calib.width
+    max_short = max_short_frac * calib.width
+    out = []
+    for d in boxes:
+        w, h = d[2] - d[0], d[3] - d[1]
+        if min_side <= max(w, h) <= max_side and min(w, h) <= max_short:
+            out.append(d)
+    return out
+
+
+def count_boxes(boxes: Sequence[Detection], calib: Calibration) -> dict[str, int]:
+    """Cada caixa de carrinho conta para a via cuja faixa de chegada contém o centro dela."""
     counts = dict.fromkeys(ROADS, 0)
     polys = {r: lane.incoming.astype(np.float32) for r, lane in calib.lanes.items()}
-    max_side = max_side_frac * calib.width
-    for x1, y1, x2, y2, *_ in boxes:
-        if max(x2 - x1, y2 - y1) > max_side:
-            continue
+    for x1, y1, x2, y2, *_ in car_boxes(boxes, calib):
         c = ((x1 + x2) / 2, (y1 + y2) / 2)
         for road, poly in polys.items():
             if cv2.pointPolygonTest(poly, c, False) >= 0:
@@ -229,8 +244,11 @@ def _write_tracker_cfg(conf: float, buffer_frames: int) -> str:
 
 
 class YoloDetector:
-    """Ultralytics YOLO (NCNN recomendado no Pi). Depende do extra `yolo`.
+    """Ultralytics YOLO / YOLOE. Depende do extra `yolo`.
 
+    O padrão é o YOLOE-26 *prompt-free* (yoloe-26n-seg-pf.pt): detecta qualquer objeto, sem treino.
+    O YOLO COCO não reconhece o carrinho visto de cima; o YOLOE o localiza (com nome sem sentido,
+    por isso a classe é ignorada na contagem). `exclude` descarta classes pelo nome (ex.: mãos).
     Com track=True: NMS agnóstico, rastreamento ByteTrack (só conta objeto confirmado, com histerese
     de confiança) e TrackHold (objeto rastreado continua por `hold_frames` frames sem detecção).
     """
@@ -243,14 +261,17 @@ class YoloDetector:
         imgsz: int = 640,
         track: bool = True,
         hold_frames: int = 5,
+        exclude: Sequence[str] = (),
     ) -> None:
         try:
-            from ultralytics import YOLO
+            from ultralytics import YOLO, YOLOE
         except ImportError:
             raise RuntimeError(
                 "ultralytics não instalado: rode 'make setup-vision' (ver docs/visao.md)"
             ) from None
-        self.model = YOLO(model, task="detect")
+        # YOLOE (vocabulário aberto) precisa da própria classe; o resto (COCO, NCNN) é YOLO comum
+        self.model = YOLOE(model) if "yoloe" in Path(model).name else YOLO(model, task="detect")
+        self.exclude = {e.strip().lower() for e in exclude if e.strip()}
         self.conf, self.imgsz, self.track = conf, imgsz, track
         names = {n: i for i, n in self.model.names.items()}
         missing = [c for c in classes if c not in names]
@@ -275,15 +296,17 @@ class YoloDetector:
         ids = r.boxes.id
         tracks = []
         if ids is not None:  # None quando nenhum objeto está confirmado neste frame
-            tracks = list(zip(ids.int().tolist(), self._detections(r), strict=True))
+            pairs = zip(ids.int().tolist(), self._detections(r, keep_all=True), strict=True)
+            tracks = [(tid, d) for tid, d in pairs if d[5].lower() not in self.exclude]
         return self.hold.update(tracks)
 
-    def _detections(self, r) -> list[Detection]:
+    def _detections(self, r, keep_all: bool = False) -> list[Detection]:
         b, s, c = r.boxes.xyxy.tolist(), r.boxes.conf.tolist(), r.boxes.cls.tolist()
-        return [
+        dets = [
             (*map(float, box), float(conf), self.model.names[int(cls)])
             for box, conf, cls in zip(b, s, c, strict=True)
         ]
+        return dets if keep_all else [d for d in dets if d[5].lower() not in self.exclude]
 
 
 class YoloLaneCounter:
@@ -294,7 +317,7 @@ class YoloLaneCounter:
         self.smoother = Smoother(smooth)
 
     def count(self, frame: np.ndarray) -> tuple[dict[str, int], list[Detection]]:
-        boxes = self.detector.detect(frame)
+        boxes = car_boxes(self.detector.detect(frame), self.calib)  # o resto nem é desenhado
         return self.smoother.update(count_boxes(boxes, self.calib)), boxes
 
 
@@ -334,8 +357,11 @@ class YoloCounter:
         track: bool = True,
         hold_frames: int = 5,
         camera: "Camera | None" = None,
+        exclude: Sequence[str] = (),
     ) -> None:
-        self.detector = YoloDetector(model_path, classes, conf, imgsz, track, hold_frames)
+        self.detector = YoloDetector(
+            model_path, classes, conf, imgsz, track, hold_frames, exclude=exclude
+        )
         self.rois = rois
         self.camera = camera or Camera()
         self.smoother = Smoother(smooth_window)
@@ -410,7 +436,7 @@ def draw_calibration(
         color = (0, 0, 255)
         line1 = "Vias nao encontradas: " + layout.reason
         line2 = "maquete vazia, inteira na imagem, luz uniforme"
-    keys = f"rot {rotation_deg:.0f}  |  s salvar  r girar rotulos  q sair"
+    keys = f"rot {rotation_deg:.0f}  |  s salvar  r girar  t tela cheia  q sair"
     cv2.putText(out, ascii_text(line1), (8, h + 22), font, 0.5, color, 1, cv2.LINE_AA)
     cv2.putText(out, ascii_text(line2), (8, h + 48), font, 0.45, color, 1, cv2.LINE_AA)
     size = cv2.getTextSize(keys, font, 0.45, 1)[0][0]
@@ -461,7 +487,7 @@ def draw_live_counts(
         text = f"{road} {counts.get(road, 0)}"
         cv2.putText(out, text, (x, h + 27), font, 0.7, ROAD_COLORS[road], 2, cv2.LINE_AA)
         x += cv2.getTextSize(text, font, 0.7, 2)[0][0] + 22
-    info = (f"{ms:.0f} ms  |  " if ms is not None else "") + "f foto  q sair"
+    info = (f"{ms:.0f} ms  |  " if ms is not None else "") + "f foto  t tela cheia  q sair"
     size = cv2.getTextSize(info, font, 0.45, 1)[0][0]
     cv2.putText(out, info, (w - size - 8, h + 26), font, 0.45, (200, 200, 200), 1, cv2.LINE_AA)
     return out

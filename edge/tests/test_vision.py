@@ -16,6 +16,7 @@ from semaphor_edge.vision import (  # noqa: E402
     LaneCounter,
     Smoother,
     YoloLaneCounter,
+    car_boxes,
     count_boxes,
     draw_calibration,
     draw_counts,
@@ -220,8 +221,11 @@ def test_yolo_boxes_count_by_incoming_lane(calib):
         box(IN_O),
         box((IN_O[0] - CAR_LEN, IN_O[1])),  # segundo da fila em O
         (5, 5, 630, 470, 0.3, "dining table"),  # maquete inteira: grande demais, ignorada
+        (IN_L[0] - 3, IN_L[1] - 10, IN_L[0] + 3, IN_L[1] + 10, 0.2, "hinge"),  # traço: pequeno
+        (IN_L[0] - 60, IN_L[1] - 42, IN_L[0] + 60, IN_L[1] + 42, 0.5, "cabinet"),  # pista: larga
     ]
     assert count_boxes(boxes, calib) == {"N": 1, "L": 0, "S": 0, "O": 2}
+    assert len(car_boxes(boxes, calib)) == 5  # só o que tem tamanho de carrinho é desenhado
 
 
 def test_smoother_ignores_single_frame_misses():

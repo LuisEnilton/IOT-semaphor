@@ -166,7 +166,7 @@ Novos comandos de CLI vão em `cli.py` (subparser + função `cmd_*`).
 
 **Visão computacional:** tutorial em [docs/visao.md](docs/visao.md). Mudar o que conta como veículo =
 `VISION_CLASSES` no `.env`; regiões das vias = `edge/rois.json`; estabilidade da contagem =
-`VISION_CONF`, `VISION_TRACK`, `VISION_HOLD`, `VISION_SMOOTH` (tabela de ajuste no docs/visao.md). Pesos e datasets não vão para o git.
+`VISION_EXCLUDE` (mãos), `VISION_CONF`, `VISION_TRACK`, `VISION_HOLD`, `VISION_SMOOTH` (tabela de ajuste no docs/visao.md). Pesos e datasets não vão para o git.
 
 ## Testar com hardware
 
@@ -240,7 +240,8 @@ Resumo:
 5. **Visão computacional:** vias automáticas (`make calibrar`) e contagem com YOLO26 + ByteTrack sobre as
    faixas (`make contar`); estudos em `docs/visao.md` e `docs/visao-viabilidade.md`. Falta: validar na
    maquete real (E4.3), decidir o enquadramento e ligar a contagem ao `run` numa thread. O YOLO COCO não
-   reconheceu o carrinho visto de cima; fine-tuning (E4.4) foi descartado por enquanto.
+   reconheceu o carrinho visto de cima; o padrão agora é o YOLOE-26n prompt-free (qualquer objeto, filtro
+   por tamanho da caixa, ~1 s/leitura). Fine-tuning (E4.4) foi descartado por enquanto.
 6. **Qualidade:** filtro de tópico no firmware, testes da CLI.
 7. **Rede e segurança:** rede da UFPI (decisão D2): reserva de IP do Pi na TI (R1); autenticação no Mosquitto
    se sair da rede de desenvolvimento.

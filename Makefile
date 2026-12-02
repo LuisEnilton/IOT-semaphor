@@ -45,10 +45,10 @@ run-sim:      ## controlador com tráfego simulado e algoritmo de fila (verde di
 simular:      ## compara ciclo fixo x algoritmo de fila (offline, ~1 min)
 	cd edge && $(VENV)/bin/semaphor-edge simular
 demo: run     ## nome antigo do run
-calibrar:     ## visão: câmera ao vivo para posicionar; maquete VAZIA, "s" salva as vias em edge/calibracao/
-	cd edge && $(VENV)/bin/semaphor-edge calibrar --ao-vivo
-contar:       ## visão: janela ao vivo com a fila de cada via (f salva foto, q sai); requer make calibrar
-	cd edge && $(VENV)/bin/semaphor-edge contar --ao-vivo
+calibrar:     ## visão: câmera ao vivo para posicionar; maquete VAZIA, "s" salva as vias em edge/calibracao/, t = tela cheia
+	cd edge && $(VENV)/bin/semaphor-edge calibrar --ao-vivo $(ARGS)
+contar:       ## visão: janela ao vivo com a fila de cada via (f foto, t tela cheia, q sai); requer make calibrar
+	cd edge && $(VENV)/bin/semaphor-edge contar --ao-vivo $(ARGS)
 count:        ## visão: YOLO com ROIs manuais (rois.json), janela; q sai
 	cd edge && $(VENV)/bin/semaphor-edge count --show
 snapshot:     ## salva um frame da câmera em edge/snapshots/

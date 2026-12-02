@@ -108,17 +108,27 @@ tamanho dos objetos (pelo menos uns 40 px no frame de 640×480).
 Isso é configurado no `edge/.env`:
 
 ```
-VISION_MODEL=yolo26n_ncnn_model
-VISION_CLASSES=                  # nomes de classes COCO; vazio = todas (padrão)
-VISION_CONF=0.25                 # confiança para começar a contar um objeto
-VISION_IMGSZ=640
+VISION_MODEL=yoloe-26n-seg-pf.pt # YOLOE "prompt-free": detecta qualquer objeto (baixa sozinho)
+VISION_CLASSES=                  # vazio = todas (padrão)
+VISION_EXCLUDE=person,hand,arm,glove,man,woman,child,skin   # descartadas (a mão que põe o carro)
+VISION_CONF=0.3                  # confiança para começar a contar um objeto
+VISION_IMGSZ=480                 # ~1 s por leitura no Pi 5 (640 = ~1,7 s; 320 perde carrinhos)
 VISION_TRACK=1                   # rastreamento ByteTrack (0 = detecção crua)
-VISION_HOLD=5                    # frames que um objeto rastreado conta sem ser detectado
-VISION_SMOOTH=9                  # tamanho da mediana, em leituras
+VISION_HOLD=2                    # leituras que um objeto rastreado conta sem ser detectado
+VISION_SMOOTH=3                  # tamanho da mediana, em leituras
 ```
 
-O modelo pré-treinado (COCO) pode **não** reconhecer os carrinhos da maquete. Primeiro teste com
-`make count`. Se não funcionar, há duas saídas:
+**Por que YOLOE?** O YOLO COCO (`yolo26n_ncnn_model`) não reconhece o Hot Wheels visto de cima: ele
+detecta a mão que posiciona o carrinho, mas não o carrinho. O YOLOE-26 *prompt-free* tem vocabulário de
+~4.500 classes e **localiza** o carrinho com caixa justa (conf. 0,4–0,75), mas com nomes sem sentido
+("magnet", "toy gun", "electricity"). Por isso o `contar` ignora o nome e filtra pelo **tamanho** da
+caixa em relação à largura da via (carrinho ≈ 0,6 × 0,3): lado maior entre 0,25 e 1,2 e lado menor até
+0,45. Isso descarta o tracejado, as quadras e trechos de pista que o modelo também vê como objetos.
+Prompts de texto ("toy car", "car") no YOLOE **não** funcionaram. O export NCNN do YOLOE não ficou mais
+rápido e duplicou caixas; use o `.pt`.
+
+Com o YOLO COCO (`VISION_MODEL=yolo26n_ncnn_model`, ~170 ms) volte `VISION_IMGSZ=640`,
+`VISION_HOLD=5` e `VISION_SMOOTH=9`. Se nenhum detector servir, há duas saídas:
 
 - **Simular:** use objetos que o COCO detecta bem, por exemplo `VISION_CLASSES=bottle,cup`, e coloque
   garrafas ou copos na via.

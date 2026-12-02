@@ -151,7 +151,22 @@ def _window_closed(cv2, win: str, key: int) -> bool:
     return key in (ord("q"), 27) or cv2.getWindowProperty(win, cv2.WND_PROP_VISIBLE) < 1
 
 
-def _calibrar_ao_vivo(lanes, vision, rotation: float):
+def _open_window(cv2, win: str, fullscreen: bool) -> None:
+    """Janela redimensionável, sem barra de ferramentas do Qt, mantendo a proporção da imagem."""
+    flags = cv2.WINDOW_NORMAL | cv2.WINDOW_KEEPRATIO | cv2.WINDOW_GUI_NORMAL
+    cv2.namedWindow(win, flags)
+    if fullscreen:
+        cv2.setWindowProperty(win, cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_FULLSCREEN)
+
+
+def _toggle_fullscreen(cv2, win: str) -> None:
+    full = cv2.getWindowProperty(win, cv2.WND_PROP_FULLSCREEN) == cv2.WINDOW_FULLSCREEN
+    cv2.setWindowProperty(
+        win, cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_NORMAL if full else cv2.WINDOW_FULLSCREEN
+    )
+
+
+def _calibrar_ao_vivo(lanes, vision, rotation: float, fullscreen: bool = False):
     """Janela com a câmera e as vias achadas a cada quadro, para posicionar a câmera.
 
     Devolve (frame, layout, rotação) quando o usuário salva, ou (None, None, rotação) se sair.
@@ -164,10 +179,10 @@ def _calibrar_ao_vivo(lanes, vision, rotation: float):
     except RuntimeError as e:
         raise SystemExit(f"erro: {e}") from None
     win = "semaphor - calibrar"
-    cv2.namedWindow(win, cv2.WINDOW_NORMAL)
+    _open_window(cv2, win, fullscreen)
     print(
         "Janela aberta: ajuste a câmera até aparecer OK (verde) com as 4 vias.\n"
-        "  s / Enter = salvar   r = girar rótulos 90°   q / Esc = sair sem salvar"
+        "  s / Enter = salvar   r = girar rótulos 90°   t = tela cheia   q / Esc = sair sem salvar"
     )
     try:
         while True:
@@ -177,7 +192,9 @@ def _calibrar_ao_vivo(lanes, vision, rotation: float):
             key = cv2.waitKey(1) & 0xFF
             if _window_closed(cv2, win, key):
                 return None, None, rotation
-            if key == ord("r"):
+            if key == ord("t"):
+                _toggle_fullscreen(cv2, win)
+            elif key == ord("r"):
                 rotation = (rotation + 90) % 360
             elif key in (ord("s"), 13, 10):
                 if layout.ok:
@@ -199,7 +216,7 @@ def cmd_calibrar(_cfg: Config, args) -> None:
     if args.ao_vivo:
         if args.imagem:
             raise SystemExit("erro: use --ao-vivo (câmera) ou --imagem (foto), não os dois")
-        frame, layout, rotation = _calibrar_ao_vivo(lanes, vision, rotation)
+        frame, layout, rotation = _calibrar_ao_vivo(lanes, vision, rotation, args.tela_cheia)
         if frame is None:
             print("Saiu sem salvar a calibração.")
             return
@@ -243,6 +260,7 @@ def _make_counter(cfg: Config, args, vision, calib):
             imgsz=cfg.vision_imgsz,
             track=cfg.vision_track,
             hold_frames=cfg.vision_hold,
+            exclude=cfg.vision_exclude,
         )
     except (RuntimeError, ValueError, FileNotFoundError) as e:
         raise SystemExit(f"erro: {e}") from None
@@ -284,7 +302,7 @@ def cmd_contar(cfg: Config, args) -> None:
         print(f"Imagem com a contagem: {out}")
         return
     if args.ao_vivo:
-        _contar_ao_vivo(vision, calib, counter, folder, args.intervalo)
+        _contar_ao_vivo(vision, calib, counter, folder, args.intervalo, args.tela_cheia)
         return
     try:
         cam = vision.Camera()
@@ -304,7 +322,9 @@ def cmd_contar(cfg: Config, args) -> None:
         cam.close()
 
 
-def _contar_ao_vivo(vision, calib, counter, folder: Path, print_every_s: float) -> None:
+def _contar_ao_vivo(
+    vision, calib, counter, folder: Path, print_every_s: float, fullscreen: bool = False
+) -> None:
     """Janela com a câmera, os veículos vistos (vermelho) e a fila de cada via, quadro a quadro."""
     import cv2
 
@@ -314,11 +334,12 @@ def _contar_ao_vivo(vision, calib, counter, folder: Path, print_every_s: float) 
     except RuntimeError as e:
         raise SystemExit(f"erro: {e}") from None
     win = "semaphor - contar"
-    cv2.namedWindow(win, cv2.WINDOW_NORMAL)
+    _open_window(cv2, win, fullscreen)
     photos = folder / "fotos"
     print(
         "Janela aberta: fila por via ao vivo (o terminal também imprime).\n"
-        f"  f = salvar foto em {photos}/ (para validar a contagem)   q / Esc = sair"
+        f"  f = salvar foto em {photos}/ (para validar a contagem)   t = tela cheia"
+        "   q / Esc = sair"
     )
     last_print = 0.0
     try:
@@ -340,6 +361,8 @@ def _contar_ao_vivo(vision, calib, counter, folder: Path, print_every_s: float) 
             key = cv2.waitKey(1) & 0xFF
             if _window_closed(cv2, win, key):
                 break
+            if key == ord("t"):
+                _toggle_fullscreen(cv2, win)
             if key == ord("f"):
                 photos.mkdir(parents=True, exist_ok=True)
                 name = time.strftime("%Y%m%d-%H%M%S")
@@ -380,6 +403,7 @@ def _yolo_counter(cfg: Config):
         smooth_window=cfg.vision_smooth,
         track=cfg.vision_track,
         hold_frames=cfg.vision_hold,
+        exclude=cfg.vision_exclude,
     )
 
 
@@ -481,6 +505,9 @@ def main() -> None:
         help="janela com a câmera ao vivo para posicionar (s = salvar, r = girar, q = sair)",
     )
     c.add_argument(
+        "--tela-cheia", action="store_true", help="abre a janela em tela cheia (t alterna)"
+    )
+    c.add_argument(
         "--rotacao",
         type=float,
         default=0.0,
@@ -495,6 +522,9 @@ def main() -> None:
         "--ao-vivo",
         action="store_true",
         help="janela com a câmera e a fila por via ao vivo (f = salvar foto, q = sair)",
+    )
+    k.add_argument(
+        "--tela-cheia", action="store_true", help="abre a janela em tela cheia (t alterna)"
     )
     k.add_argument("--pasta", default="calibracao", help="calibração a usar (padrão: calibracao/)")
     k.add_argument(

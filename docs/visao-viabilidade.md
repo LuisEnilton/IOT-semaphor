@@ -169,11 +169,24 @@ carros encostados).
 
 O `make contar` usa o YOLO (`VISION_MODEL`, `VISION_CLASSES`, `VISION_CONF`, `VISION_SMOOTH` no `.env`)
 sobre as faixas da calibração: cada caixa conta para a via cuja faixa de chegada contém o centro dela, e a
-fila é a mediana das últimas leituras. ~170 ms por quadro no Pi 5 (o 1º leva ~2 s, carregando o modelo).
-`--classes ""` mostra tudo o que o modelo vê; `--detector classico` volta ao detector sem rede neural.
+fila é a mediana das últimas leituras. `--detector classico` volta ao detector sem rede neural.
 
-O COCO pré-treinado não reconheceu o carrinho (seção 2). Se não aparecerem caixas nos carros, é preciso
-fine-tuning:
+O COCO pré-treinado não reconheceu o carrinho (seção 2): detectava a mão, não o Hot Wheels. O padrão
+agora é o **YOLOE-26n prompt-free** (`yoloe-26n-seg-pf.pt`), que detecta qualquer objeto sem treino. Teste
+em 2026-12-02, com a calibração da foto vazia correspondente:
+
+| Imagem | Esperado | Contagem | Observação |
+|---|---|---|---|
+| 4 carrinhos (cena sintética sobre a foto real) | N1 L1 S0 O2 | N1 L1 S0 O2 | os 4 com conf. 0,37–0,63 |
+| Foto de 30/11 (carro no cruzamento) | 0 | 0 | trecho de pista visto como "cabinet" descartado pelo tamanho |
+| Maquete vazia | 0 | 0 | só traços e quadras, descartados pelo tamanho |
+
+Os nomes das classes não têm sentido ("magnet", "toy gun"), então a contagem usa só posição e tamanho da
+caixa (carrinho ≈ 0,6 × 0,3 da largura da via; pista e quadras têm o lado menor ≥ 0,48). Custo: ~1 s por
+leitura a 480 px no Pi 5 (o 1º quadro leva ~3 s, carregando o modelo); a 320 px perdeu o carrinho cinza.
+Ainda falta validar ao vivo, com a câmera fixa sobre a maquete e recalibrada.
+
+Se nem o YOLOE servir, a saída é o fine-tuning (descartado por enquanto):
 1. `make contar` com os carrinhos em posições variadas e `f` para salvar fotos (150–300) em
    `edge/calibracao/fotos/` (use os `.png` sem `-contagem`);
 2. anotar com a classe `car` (Roboflow ou CVAT, formato YOLO);
