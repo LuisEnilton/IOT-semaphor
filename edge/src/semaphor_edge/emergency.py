@@ -76,6 +76,12 @@ class ProximityDetector:
             self._refresh(now)
             return self._near
 
+    def hold_elapsed(self, now: float) -> float | None:
+        """Segundos desde que o celular ficou perto (conta para `max_hold_s`), ou None se longe."""
+        with self._lock:
+            self._refresh(now)
+            return None if self._near_since is None else now - self._near_since
+
     def requested_group(self, now: float) -> str | None:
         """Grupo ("A"/"B") que deve receber prioridade agora, ou None."""
         with self._lock:

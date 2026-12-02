@@ -1,5 +1,5 @@
 .PHONY: setup setup-pi setup-vision vision-export broker lint test fw-build fw-upload fw-test \
-	fw-monitor monitor run run-sim run-camera run-camera-amb run-amb ble-scan simular demo calibrar contar count \
+	fw-monitor monitor run run-sim run-camera run-camera-amb painel-sim run-amb ble-scan simular demo calibrar contar count \
 	snapshot
 VENV := $(CURDIR)/edge/.venv
 
@@ -45,8 +45,10 @@ run-sim:      ## controlador com tráfego simulado e algoritmo de fila (verde di
 	cd edge && $(VENV)/bin/semaphor-edge run --simulado
 run-camera:   ## controlador com a fila contada pela câmera + janela ao vivo (requer make calibrar)
 	cd edge && $(VENV)/bin/semaphor-edge run --camera $(ARGS)
-run-camera-amb: ## run-camera + ambulância pelo celular (Bluetooth, EMERGENCY_* no .env) interrompendo o ciclo
-	cd edge && $(VENV)/bin/semaphor-edge run --camera --ambulancia $(ARGS)
+run-camera-amb: ## câmera + ambulância pelo celular, com o painel web em http://<pi>:8080 (docs/painel.md)
+	cd edge && $(VENV)/bin/semaphor-edge run --camera --ambulancia --painel --sem-janela $(ARGS)
+painel-sim:   ## ensaio do painel sem câmera: fila simulada + ambulância pelo celular
+	cd edge && $(VENV)/bin/semaphor-edge run --simulado --ambulancia --painel $(ARGS)
 run-amb:      ## controlador com prioridade para ambulância (celular por Bluetooth, EMERGENCY_* no .env)
 	cd edge && $(VENV)/bin/semaphor-edge run --ambulancia
 ble-scan:     ## calibração: RSSI do celular da ambulância; use ARGS=--todos para ver todos os dispositivos

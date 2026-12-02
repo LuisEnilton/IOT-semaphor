@@ -117,8 +117,15 @@ anunciando `AMB-1`) chega perto, abre a via configurada em `EMERGENCY_ROAD`: enc
 (sempre por amarelo e vermelho geral) e segura o verde enquanto o celular estiver perto, até 30 s. A distância
 vem da intensidade do sinal (RSSI), calibrada com `make ble-scan`. Não muda nada no ESP32 nem no MQTT.
 Configuração, calibração e garantias: [docs/veiculo-de-emergencia.md](docs/veiculo-de-emergencia.md).
-Com a fila contada pela câmera ao mesmo tempo: `make run-camera-amb` (a janela fica com borda vermelha e
-aviso enquanto a ambulância tem prioridade).
+Com a fila contada pela câmera ao mesmo tempo: `make run-camera-amb`.
+
+### Painel web (demonstração)
+
+`make run-camera-amb` também abre um **painel web** servido pelo Pi (`http://<ip-do-pi>:8080`, ou
+`localhost` no próprio Pi). Ele mostra a câmera ao vivo, os 4 semáforos com a cor confirmada pelo ESP32, a fase
+com contagem regressiva e o **motivo** do tempo de verde (fila × segundos por carro), o sinal Bluetooth da
+ambulância com os limiares e uma linha do tempo dos eventos. Para ensaiar sem câmera: `make painel-sim`.
+Roteiro de apresentação: [docs/painel.md](docs/painel.md).
 
 ### Hardware da maquete
 

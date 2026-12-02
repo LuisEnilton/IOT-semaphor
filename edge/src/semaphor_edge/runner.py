@@ -12,6 +12,7 @@ import json
 import logging
 import time
 from collections.abc import Callable
+from typing import TYPE_CHECKING
 
 import paho.mqtt.client as mqtt
 
@@ -19,6 +20,9 @@ from .config import Config
 from .emergency import EmergencyParams, ProximityDetector
 from .phases import GreenPolicy, PhaseController, Timing, start_phase_for
 from .protocol import ROAD_GROUP, build_cmd, topic
+
+if TYPE_CHECKING:
+    from .dashboard import DashboardState
 
 log = logging.getLogger("semaphor_edge")
 
@@ -64,6 +68,11 @@ class Runner:
         self.controller: PhaseController | None = None
         # Últimos estados enviados (atual e anterior, que pode estar em trânsito).
         self.recent_roads: list[dict[str, str]] = []
+
+    @property
+    def last_sent_at(self) -> float | None:
+        """Quando o último comando (troca de fase ou heartbeat) foi publicado."""
+        return self._last_sent_at
 
     def observe_state(self, mode: str | None, roads: dict[str, str] | None) -> None:
         """Recebe cada `state` do ESP32 (chamado pela thread do MQTT).
@@ -190,11 +199,13 @@ def run(
     on_tick: Callable[[float, dict[str, str]], None] | None = None,
     emergency: EmergencyParams | None = None,
     priority: PrioritySource | None = None,
+    dashboard: DashboardState | None = None,
 ) -> None:
     """Roda até Ctrl+C. `on_tick(now, roads)` é chamado a cada volta com o estado atual
     das vias (usado para avançar o tráfego simulado). Com `emergency`, escaneia Bluetooth e dá
     prioridade à via da ambulância quando o celular chega perto. Ou passe `priority` pronto (ex.:
-    `start_emergency()` chamado por fora, como no run --camera, para a janela mostrar o estado)."""
+    `start_emergency()` chamado por fora, como no run --camera, para a janela mostrar o estado).
+    Com `dashboard`, cada volta copia o estado (fase, ESP32) para o painel web (run --painel)."""
     cmd_topic = topic(cfg.intersection_id, "cmd")
     state_topic = topic(cfg.intersection_id, "state")
     status_topic = topic(cfg.intersection_id, "status")
@@ -222,8 +233,12 @@ def run(
             return
         log.info("conectado ao broker %s:%d", cfg.mqtt_host, cfg.mqtt_port)
         c.subscribe([(state_topic, 0), (status_topic, 1)])
+        if dashboard:
+            dashboard.set_broker(True)
 
     def on_disconnect(_c, _userdata, _flags, reason_code, _props) -> None:
+        if dashboard:
+            dashboard.set_broker(False)
         if not stopping:
             log.warning("desconectado do broker (%s); tentando reconectar", reason_code)
 
@@ -231,11 +246,18 @@ def run(
         payload = msg.payload.decode(errors="replace")
         if msg.topic == status_topic:
             note = monitor.on_status(payload)
+            if dashboard:
+                dashboard.set_esp32_online(payload == "online")
         else:
-            runner.observe_state(*_parse_state(payload))
+            state = _parse_state(payload)
+            runner.observe_state(*state)
             note = monitor.on_state(payload, runner.recent_roads)
+            if dashboard:
+                dashboard.set_esp32_state(*state)
         if note:
             ok, text = note
+            if dashboard:
+                dashboard.set_esp32_note(ok, text)
             log.log(logging.INFO if ok else logging.WARNING, text)
 
     client.on_connect = on_connect
@@ -257,6 +279,8 @@ def run(
             if on_tick and runner.controller:
                 on_tick(now, runner.controller.roads)
             runner.step(now)
+            if dashboard and runner.controller:
+                dashboard.update_control(now, runner.controller, runner.last_sent_at)
             time.sleep(tick_s)
     except KeyboardInterrupt:
         log.info("encerrando; o ESP32 volta ao ciclo local em ~%.0f s", ESP32_TIMEOUT_S)
