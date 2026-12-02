@@ -117,6 +117,8 @@ anunciando `AMB-1`) chega perto, abre a via configurada em `EMERGENCY_ROAD`: enc
 (sempre por amarelo e vermelho geral) e segura o verde enquanto o celular estiver perto, até 30 s. A distância
 vem da intensidade do sinal (RSSI), calibrada com `make ble-scan`. Não muda nada no ESP32 nem no MQTT.
 Configuração, calibração e garantias: [docs/veiculo-de-emergencia.md](docs/veiculo-de-emergencia.md).
+Com a fila contada pela câmera ao mesmo tempo: `make run-camera-amb` (a janela fica com borda vermelha e
+aviso enquanto a ambulância tem prioridade).
 
 ### Hardware da maquete
 

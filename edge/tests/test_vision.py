@@ -247,3 +247,5 @@ def test_yolo_lane_counter_with_fake_detector(calib):
     lights = {"N": "green", "S": "green", "L": "red", "O": "red"}
     ctrl = draw_live_counts(maquete(), calib, counts, None, 60, boxes, lights, "verde fixo")
     assert ctrl.shape == live.shape and not np.array_equal(ctrl, live)
+    amb = draw_live_counts(maquete(), calib, counts, None, 60, boxes, lights, "AMBULÂNCIA", True)
+    assert tuple(amb[2, W // 2]) == (40, 40, 255)  # borda vermelha durante a emergência

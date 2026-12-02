@@ -15,7 +15,7 @@ from .emergency import EmergencyParams, ProximityDetector
 from .phases import Timing
 from .policy import QueueParams, QueuePolicy
 from .protocol import ROADS, STATES, build_cmd, topic
-from .runner import run
+from .runner import run, start_emergency
 from .simulation import compare
 from .traffic import BackgroundCounter, CountUnavailable, SimulatedTraffic, parse_arrivals
 
@@ -190,7 +190,11 @@ def _run_camera(
         return counts, (frame, extra, (time.perf_counter() - t0) * 1000)
 
     bg = BackgroundCounter(read, max_age_s=CAMERA_MAX_AGE_S)
-    view = None if args.sem_janela else _LiveView(vision, calib, bg, Path(args.pasta), args)
+    # O Bluetooth é ligado aqui (e não dentro do run) para a janela mostrar a ambulância.
+    scanner, priority, detector = start_emergency(emergency) if emergency else (None, None, None)
+    view = None
+    if not args.sem_janela:
+        view = _LiveView(vision, calib, bg, Path(args.pasta), args, scanner, detector)
     bg.start()
     try:
         if not bg.wait_first(30):
@@ -210,9 +214,11 @@ def _run_camera(
             heartbeat_s=cfg.heartbeat_s,
             green_policy=QueuePolicy(bg, params, fallback_s=timing.green_s),
             on_tick=view.update if view else None,
-            emergency=emergency,
+            priority=priority,
         )
     finally:
+        if scanner:
+            scanner.stop()
         bg.stop()
         cam.close()
         if view:
@@ -226,10 +232,13 @@ class _LiveView:
     leitura nova ou o semáforo muda. q/Esc ou fechar a janela encerra o controlador.
     """
 
-    def __init__(self, vision, calib, bg: BackgroundCounter, folder: Path, args) -> None:
+    def __init__(
+        self, vision, calib, bg: BackgroundCounter, folder: Path, args, scanner=None, detector=None
+    ) -> None:
         import cv2
 
         self.cv2, self.vision, self.calib, self.bg = cv2, vision, calib, bg
+        self.scanner, self.detector = scanner, detector  # ambulância pelo celular (--ambulancia)
         self.photos = folder / "fotos"
         self.win = "semaphor - controlador"
         self._shown: tuple | None = None
@@ -243,18 +252,27 @@ class _LiveView:
     def update(self, _now: float, roads: dict[str, str]) -> None:
         cv2 = self.cv2
         reading = self.bg.latest()
-        stale = None
-        try:
-            self.bg.counts()
-        except CountUnavailable as e:  # mostra o aviso na janela
-            stale = f"verde fixo: {e}"
-        key_state = (reading.seq if reading else 0, tuple(sorted(roads.items())), stale)
+        note, alert = self._emergency_note(_now)
+        if note is None:
+            try:
+                self.bg.counts()
+            except CountUnavailable as e:  # mostra o aviso na janela
+                note = f"verde fixo: {e}"
+        key_state = (reading.seq if reading else 0, tuple(sorted(roads.items())), note)
         if reading is not None and key_state != self._shown:
             frame, extra, ms = reading.extra
             boxes = extra if isinstance(extra, list) else None
             fg = None if boxes is not None else extra
             self._view = self.vision.draw_live_counts(
-                frame, self.calib, reading.counts, fg, ms, boxes=boxes, lights=roads, note=stale
+                frame,
+                self.calib,
+                reading.counts,
+                fg,
+                ms,
+                boxes=boxes,
+                lights=roads,
+                note=note,
+                alert=alert,
             )
             cv2.imshow(self.win, self._view)
             self._shown = key_state
@@ -269,6 +287,24 @@ class _LiveView:
             cv2.imwrite(str(self.photos / f"{name}.png"), reading.extra[0])
             cv2.imwrite(str(self.photos / f"{name}-contagem.png"), self._view)
             print(f"Foto salva: {self.photos / name}.png  ({_fmt_counts(reading.counts)})")
+
+    def _emergency_note(self, now: float) -> tuple[str | None, bool]:
+        """Aviso da ambulância (celular por Bluetooth) para o topo da janela, e se é alerta."""
+        if self.scanner is not None and self.scanner.error is not None:
+            return "Bluetooth com erro: sem prioridade para ambulância", False
+        if self.detector is None:
+            return None, False
+        group = self.detector.requested_group(now)
+        rssi = self.detector.smoothed
+        if group is not None:
+            road = self.detector.params.road
+            return (
+                f"AMBULÂNCIA na via {road} (RSSI {rssi:.0f} dBm): verde para o grupo {group}",
+                True,
+            )
+        if self.detector.active(now):
+            return "ambulância perto, mas o pedido passou do limite: afaste o celular", False
+        return None, False
 
     def close(self) -> None:
         self.cv2.destroyAllWindows()

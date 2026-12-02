@@ -31,7 +31,9 @@ heartbeat de 1 s. A prioridade é só mais uma decisão do controlador de fases.
 
 2. Configure o celular (abaixo) e calibre os limiares com `make ble-scan`.
 3. `make run-amb` (controlador com prioridade). Combina com o algoritmo de fila:
-   `edge/.venv/bin/semaphor-edge run --ambulancia --simulado` (rode dentro de `edge/`).
+   `edge/.venv/bin/semaphor-edge run --ambulancia --simulado` (rode dentro de `edge/`), ou com a fila
+   contada pela câmera: `make run-camera-amb` (janela ao vivo com borda vermelha e aviso enquanto a
+   ambulância tem prioridade).
 
 A via é **fixa** porque um único receptor Bluetooth no Pi mede a distância, mas não a direção.
 
