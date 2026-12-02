@@ -1,11 +1,13 @@
-"""CLI do Pi: controlador de fases (run) e ferramentas de teste (monitor, set)."""
+"""CLI do Pi: controlador de fases (run) e ferramentas (monitor, set, simular, ble-scan)."""
 
 import argparse
 import logging
+import time
 
 import paho.mqtt.client as mqtt
 
 from .config import Config
+from .emergency import EmergencyParams, ProximityDetector
 from .phases import Timing
 from .policy import QueueParams, QueuePolicy
 from .protocol import ROADS, STATES, build_cmd, topic
@@ -51,33 +53,96 @@ def _queue_params(cfg: Config) -> QueueParams:
     return QueueParams(cfg.min_green_s, cfg.max_green_s, cfg.sec_per_vehicle)
 
 
-def cmd_run(cfg: Config, args) -> None:
+def _emergency_params(cfg: Config) -> EmergencyParams:
+    return EmergencyParams(
+        name=cfg.emergency_name,
+        road=cfg.emergency_road,
+        enter_dbm=cfg.emergency_enter_dbm,
+        exit_dbm=cfg.emergency_exit_dbm,
+        lost_s=cfg.emergency_lost_s,
+        max_hold_s=cfg.emergency_max_s,
+    )
+
+
+def _setup_logging() -> None:
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s %(levelname)-7s %(message)s", datefmt="%H:%M:%S"
     )
+
+
+def cmd_run(cfg: Config, args) -> None:
+    _setup_logging()
     try:
         timing = _timing(cfg, args)
-        if not args.simulado:
-            run(cfg, timing, heartbeat_s=cfg.heartbeat_s)
-            return
-        params = _queue_params(cfg)
-        arrivals = parse_arrivals(args.chegadas or cfg.arrivals)
-        traffic = SimulatedTraffic(arrivals, headway_s=params.sec_per_vehicle)
-        logging.getLogger("semaphor_edge").info(
-            "tráfego SIMULADO, chegadas/s %s; verde de %.0f a %.0f s conforme a fila",
-            arrivals,
-            params.min_green_s,
-            params.max_green_s,
-        )
+        emergency = _emergency_params(cfg) if args.ambulancia else None
+        green_policy = on_tick = None
+        if args.simulado:
+            params = _queue_params(cfg)
+            arrivals = parse_arrivals(args.chegadas or cfg.arrivals)
+            traffic = SimulatedTraffic(arrivals, headway_s=params.sec_per_vehicle)
+            logging.getLogger("semaphor_edge").info(
+                "tráfego SIMULADO, chegadas/s %s; verde de %.0f a %.0f s conforme a fila",
+                arrivals,
+                params.min_green_s,
+                params.max_green_s,
+            )
+            green_policy, on_tick = QueuePolicy(traffic, params), traffic.update
         run(
             cfg,
             timing,
             heartbeat_s=cfg.heartbeat_s,
-            green_policy=QueuePolicy(traffic, params),
-            on_tick=traffic.update,
+            green_policy=green_policy,
+            on_tick=on_tick,
+            emergency=emergency,
         )
     except ValueError as e:
         raise SystemExit(f"erro: {e}") from None
+
+
+def cmd_ble_scan(cfg: Config, args) -> None:
+    """Calibração: mostra o RSSI do celular (bruto e médio) e se ele conta como perto."""
+    from .ble import BleScanner, describe_error
+
+    _setup_logging()
+    try:
+        params = _emergency_params(cfg)
+    except ValueError as e:
+        raise SystemExit(f"erro: {e}") from None
+    detector = ProximityDetector(params)
+    last_print: dict[str, float] = {}
+
+    def on_advert(name: str | None, address: str, rssi: int) -> None:
+        now = time.monotonic()
+        if name == params.name:
+            detector.observe(rssi, now)
+            state = "PERTO" if detector.active(now) else "longe"
+            print(f"{name}  RSSI {rssi:4d} dBm  média {detector.smoothed:6.1f} dBm  {state}")
+        elif now - last_print.get(address, -10.0) >= 2.0:  # só com --todos; 1 linha a cada 2 s
+            last_print[address] = now
+            print(f"  {name or '(sem nome)':<24} {address}  {rssi:4d} dBm")
+
+    print(
+        f"Procurando {params.name!r}: perto com média >= {params.enter_dbm:.0f} dBm, "
+        f"longe abaixo de {params.exit_dbm:.0f} dBm ou {params.lost_s:.0f} s sem sinal. "
+        "Ctrl+C para sair.",
+        flush=True,
+    )
+    scanner = BleScanner(on_advert, None if args.todos else params.name)
+    scanner.start()
+    was_near = False
+    try:
+        while scanner.error is None:
+            time.sleep(0.5)
+            near = detector.active(time.monotonic())
+            if was_near and not near and detector.smoothed is None:
+                print(f"{params.name}  sem sinal há {params.lost_s:.0f} s  longe")
+            was_near = near
+    except KeyboardInterrupt:
+        pass
+    finally:
+        scanner.stop()
+    if scanner.error is not None:
+        raise SystemExit(f"erro no Bluetooth: {describe_error(scanner.error)}")
 
 
 def cmd_simular(cfg: Config, args) -> None:
@@ -121,7 +186,18 @@ def main() -> None:
     r.add_argument(
         "--chegadas", help="taxas por via, ex.: N=0.4,S=0.3,L=0.1,O=0.1 (padrão: ARRIVALS)"
     )
+    r.add_argument(
+        "--ambulancia",
+        action="store_true",
+        help="prioridade para veículo de emergência detectado por Bluetooth (EMERGENCY_* no .env)",
+    )
     r.set_defaults(fn=cmd_run)
+
+    b = sub.add_parser(
+        "ble-scan", help="calibração: RSSI do celular da ambulância (EMERGENCY_NAME)"
+    )
+    b.add_argument("--todos", action="store_true", help="lista também os outros dispositivos BLE")
+    b.set_defaults(fn=cmd_ble_scan)
 
     m = sub.add_parser("simular", help="compara ciclo fixo e algoritmo de fila (offline, sem MQTT)")
     m.add_argument("--duracao", type=float, default=1800, help="segundos simulados (padrão 1800)")

@@ -3,7 +3,7 @@ name = "semaphor-edge"
 version = "0.1.0"
 description = "Lógica de borda (Raspberry Pi 5) do semáforo inteligente"
 requires-python = ">=3.10"
-dependencies = ["paho-mqtt>=2.1"]
+dependencies = ["paho-mqtt>=2.1", "bleak>=0.22"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "ruff>=0.6", "platformio>=6.1"]

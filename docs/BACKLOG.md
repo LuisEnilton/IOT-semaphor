@@ -14,6 +14,7 @@ Visão técnica e regras do código: [AGENTS.md](../AGENTS.md). Arquitetura: [RE
 | **M2. Algoritmo de fila** | Tempos de verde mudam conforme a fila (com contagem simulada) | E2, E3 |
 | **M3. Visão computacional** | Contagem real pela câmera substitui a simulada | E4 |
 | **M4. Demonstração** | Sistema completo inicia sozinho no boot e é apresentável | E5, E7 |
+| **M5. Veículo de emergência** | Semáforo abre para a ambulância (celular por Bluetooth) | E8 |
 
 ## Decisões pendentes (equipe)
 
@@ -24,6 +25,9 @@ Visão técnica e regras do código: [AGENTS.md](../AGENTS.md). Arquitetura: [RE
 - [x] **D3 (P1)** Métrica de sucesso: **tempo médio de espera por veículo** (secundárias: fila máxima e
   veículos atendidos).
 - [ ] **D4 (P2)** Contar só carros ou também tipos de veículo (influencia a escolha do detector em E4).
+- [x] **D5 (P1)** Veículo de emergência: iPhone com nRF Connect anunciando um nome fixo por BLE; o Pi
+  escaneia e mede a proximidade pelo RSSI. A via da ambulância é fixa no `.env` (`EMERGENCY_ROAD`), porque
+  um receptor só mede distância, não direção. Sem mudança no protocolo MQTT nem no firmware.
 
 ## Infra e rede
 
@@ -104,6 +108,22 @@ Visão técnica e regras do código: [AGENTS.md](../AGENTS.md). Arquitetura: [RE
 - [ ] **E6.3 (P2)** Filtrar o tópico em `onMessage()` antes de tratar como `cmd`.
 - [ ] **E6.4 (P2)** Reduzir o bloqueio do `mqtt.connect()` quando o broker não responde (hoje atrasa o
   ciclo local em alguns segundos).
+
+## E8. Veículo de emergência (M5)
+
+Detalhes: [veiculo-de-emergencia.md](veiculo-de-emergencia.md).
+
+- [x] **E8.1 (P1)** Detector de proximidade (`emergency.py`, lógica pura): média do RSSI, histerese,
+  timeout sem anúncio e duração máxima do pedido com trava até o celular se afastar.
+- [x] **E8.2 (P1)** Preempção no controlador de fases (`PhaseController.set_priority`): segura o verde da
+  via da ambulância ou encerra o da outra, sempre por amarelo e vermelho geral com duração cheia.
+  *Aceite:* teste com prioridade aleatória sem conflito A × B e sem encurtar amarelo/vermelho geral.
+- [x] **E8.3 (P1)** Scanner BLE (`ble.py`, bleak), `run --ambulancia` (`make run-amb`) e calibração
+  `ble-scan` (`make ble-scan`).
+- [ ] **E8.4 (P1)** Teste na maquete com o iPhone: calibrar `EMERGENCY_ENTER_DBM`/`EXIT_DBM`, conferir a
+  taxa de anúncios recebidos e que o scan não atrapalha o MQTT (Wi-Fi e Bluetooth dividem o rádio no Pi 5).
+- [ ] **E8.5 (P2)** Anúncio autenticado (código rotativo/assinado) para impedir que qualquer aparelho
+  peça prioridade.
 
 ## E7. Qualidade e documentação
 

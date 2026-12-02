@@ -102,6 +102,14 @@ Com `make run-sim`, o Pi usa o **verde dinâmico**: ao abrir uma via, dá tempo 
 veículo**. No cenário com a via A mais carregada, a espera cai de ~58 s para ~9 s.
 Explicação completa, garantias de segurança e resultados: [docs/algoritmo-de-fila.md](docs/algoritmo-de-fila.md).
 
+### Veículo de emergência
+
+Com `make run-amb`, o Pi escaneia Bluetooth e, quando o celular da "ambulância" (iPhone com nRF Connect
+anunciando `AMB-1`) chega perto, abre a via configurada em `EMERGENCY_ROAD`: encerra o verde da outra via
+(sempre por amarelo e vermelho geral) e segura o verde enquanto o celular estiver perto, até 30 s. A distância
+vem da intensidade do sinal (RSSI), calibrada com `make ble-scan`. Não muda nada no ESP32 nem no MQTT.
+Configuração, calibração e garantias: [docs/veiculo-de-emergencia.md](docs/veiculo-de-emergencia.md).
+
 ### Hardware da maquete
 
 ESP32 DevKit 38 pinos, 4 semáforos com 3 LEDs cada (ativos em HIGH). Cada semáforo tem **um resistor
