@@ -209,6 +209,7 @@ Ao mudar um parâmetro, rode `make simular` para ver o efeito antes de testar na
 | `make simular` | Compara ciclo fixo e algoritmo offline e imprime a tabela |
 | `make run-sim` | Controla a maquete com o algoritmo e tráfego simulado (mostra cada decisão no log) |
 | `semaphor-edge run --simulado --chegadas N=0.6,S=0.4,L=0.1,O=0.1` | Mesmo, com outro cenário |
+| `make run-camera` | Controla a maquete com o algoritmo e a fila contada pela câmera (janela ao vivo) |
 | `make run` | Ciclo fixo (sem algoritmo) |
 
 ## 10. Onde está no código

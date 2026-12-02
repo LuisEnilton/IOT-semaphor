@@ -8,7 +8,7 @@
 - YoloDetector: Ultralytics YOLO (extra `yolo`) com rastreamento ByteTrack e memória (TrackHold).
   YoloLaneCounter conta as caixas nas faixas da calibração (comando `contar`); YoloCounter conta nas
   ROIs manuais de rois.json (comando `count`).
-- Camera / CameraCounter: picamera2 (só no Pi, vem do apt). CameraCounter implementa VehicleCounter.
+- Camera: picamera2 (só no Pi, vem do apt). O run --camera lê numa thread (BackgroundCounter).
 
 Depende do extra `vision` (OpenCV). Estudos: docs/visao.md e docs/visao-viabilidade.md.
 """
@@ -463,6 +463,16 @@ def draw_counts(
     return out
 
 
+# Cor (BGR) da bolinha de cada estado do semáforo na barra da janela do run --camera.
+LIGHT_COLORS = {
+    "red": (40, 40, 230),
+    "yellow": (0, 210, 255),
+    "flash_yellow": (0, 210, 255),
+    "green": (60, 200, 60),
+    "off": (90, 90, 90),
+}
+
+
 def draw_live_counts(
     frame: np.ndarray,
     calib: Calibration,
@@ -470,8 +480,14 @@ def draw_live_counts(
     fg: np.ndarray | None = None,
     ms: float | None = None,
     boxes: Sequence[Detection] | None = None,
+    lights: dict[str, str] | None = None,
+    note: str | None = None,
 ) -> np.ndarray:
-    """Tela da contagem ao vivo: draw_counts (+ caixas do YOLO) + barra com a fila de cada via."""
+    """Tela da contagem ao vivo: draw_counts (+ caixas do YOLO) + barra com a fila de cada via.
+
+    `lights` (estado de cada via) desenha uma bolinha com a cor do semáforo antes da fila;
+    `note` é um aviso em amarelo no topo da imagem (ex.: câmera sem leitura).
+    """
     img = draw_counts(frame, calib, counts, fg)
     if boxes is not None:
         draw_boxes(img, boxes)
@@ -484,12 +500,21 @@ def draw_live_counts(
     cv2.putText(out, "Fila:", (x, h + 27), font, 0.6, (230, 230, 230), 1, cv2.LINE_AA)
     x += 58
     for road in ROADS:
+        if lights is not None:
+            color = LIGHT_COLORS.get(lights.get(road, "off"), LIGHT_COLORS["off"])
+            cv2.circle(out, (x + 8, h + 20), 8, color, -1, cv2.LINE_AA)
+            x += 22
         text = f"{road} {counts.get(road, 0)}"
         cv2.putText(out, text, (x, h + 27), font, 0.7, ROAD_COLORS[road], 2, cv2.LINE_AA)
         x += cv2.getTextSize(text, font, 0.7, 2)[0][0] + 22
     info = (f"{ms:.0f} ms  |  " if ms is not None else "") + "f foto  t tela cheia  q sair"
     size = cv2.getTextSize(info, font, 0.45, 1)[0][0]
     cv2.putText(out, info, (w - size - 8, h + 26), font, 0.45, (200, 200, 200), 1, cv2.LINE_AA)
+    if note:
+        text = ascii_text(note)
+        tw = cv2.getTextSize(text, font, 0.6, 2)[0][0]
+        cv2.rectangle(out, (0, 0), (tw + 16, 30), (0, 0, 0), -1)
+        cv2.putText(out, text, (8, 21), font, 0.6, (0, 220, 255), 2, cv2.LINE_AA)
     return out
 
 
@@ -520,20 +545,3 @@ class Camera:
     def close(self) -> None:
         self._cam.stop()
         self._cam.close()
-
-
-class CameraCounter:
-    """VehicleCounter com a câmera: cada counts() captura um frame e conta."""
-
-    def __init__(
-        self, calib: Calibration, camera: Camera, car_len_frac: float = DEFAULT_CAR_LEN_FRAC
-    ):
-        self.camera = camera
-        self.counter = LaneCounter(calib, car_len_frac)
-        self.last_frame: np.ndarray | None = None
-        self.last_fg: np.ndarray | None = None
-
-    def counts(self) -> dict[str, int]:
-        self.last_frame = self.camera.read()
-        counts, self.last_fg = self.counter.count(self.last_frame)
-        return counts

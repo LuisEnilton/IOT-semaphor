@@ -244,3 +244,6 @@ def test_yolo_lane_counter_with_fake_detector(calib):
     assert counts == {"N": 1, "L": 1, "S": 0, "O": 0}
     live = draw_live_counts(maquete(), calib, counts, None, 60, boxes=boxes)
     assert live.shape[0] > H
+    lights = {"N": "green", "S": "green", "L": "red", "O": "red"}
+    ctrl = draw_live_counts(maquete(), calib, counts, None, 60, boxes, lights, "verde fixo")
+    assert ctrl.shape == live.shape and not np.array_equal(ctrl, live)

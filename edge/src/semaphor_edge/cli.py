@@ -15,7 +15,10 @@ from .policy import QueueParams, QueuePolicy
 from .protocol import ROADS, STATES, build_cmd, topic
 from .runner import run
 from .simulation import compare
-from .traffic import SimulatedTraffic, parse_arrivals
+from .traffic import BackgroundCounter, CountUnavailable, SimulatedTraffic, parse_arrivals
+
+# Contagem da câmera mais velha que isto não vale: o verde volta ao fixo (GREEN_S).
+CAMERA_MAX_AGE_S = 5.0
 
 
 def _client(cfg: Config) -> mqtt.Client:
@@ -59,8 +62,13 @@ def cmd_run(cfg: Config, args) -> None:
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s %(levelname)-7s %(message)s", datefmt="%H:%M:%S"
     )
+    if args.camera and args.simulado:
+        raise SystemExit("erro: use --camera ou --simulado, não os dois")
     try:
         timing = _timing(cfg, args)
+        if args.camera:
+            _run_camera(cfg, args, timing)
+            return
         if not args.simulado:
             run(cfg, timing, heartbeat_s=cfg.heartbeat_s)
             return
@@ -82,6 +90,119 @@ def cmd_run(cfg: Config, args) -> None:
         )
     except ValueError as e:
         raise SystemExit(f"erro: {e}") from None
+
+
+def _run_camera(cfg: Config, args, timing: Timing) -> None:
+    """Controlador com a fila contada pela câmera (YOLO sobre as faixas do make calibrar).
+
+    A câmera e o YOLO (~1 s por leitura) rodam numa thread (BackgroundCounter); o controlador
+    usa a última contagem ao abrir cada verde, sem atrasar o heartbeat (regra 3). A janela ao
+    vivo é atualizada no laço principal (on_tick), porque o OpenCV só desenha nessa thread.
+    """
+    log = logging.getLogger("semaphor_edge")
+    _lanes, vision = _vision()
+    if not args.sem_janela:
+        _require_display("'semaphor-edge run --camera --sem-janela'")
+    try:
+        calib = vision.Calibration.load(Path(args.pasta))
+    except (FileNotFoundError, ValueError, KeyError) as e:
+        raise SystemExit(f"erro: {e}") from None
+    params = _queue_params(cfg)
+    log.info("carregando o detector (%s)...", cfg.vision_model)
+    counter = _make_counter(cfg, args, vision, calib)
+    try:
+        cam = vision.Camera()
+    except RuntimeError as e:
+        raise SystemExit(f"erro: {e}") from None
+
+    def read():
+        frame = cam.read()
+        t0 = time.perf_counter()
+        counts, extra = counter.count(frame)
+        return counts, (frame, extra, (time.perf_counter() - t0) * 1000)
+
+    bg = BackgroundCounter(read, max_age_s=CAMERA_MAX_AGE_S)
+    view = None if args.sem_janela else _LiveView(vision, calib, bg, Path(args.pasta), args)
+    bg.start()
+    try:
+        if not bg.wait_first(30):
+            log.warning("a câmera ainda não contou nada; o verde fica fixo até a primeira leitura")
+        else:
+            r = bg.latest()
+            log.info("câmera contando: %s (%.0f ms por leitura)", _fmt_counts(r.counts), r.extra[2])
+        log.info(
+            "fila pela CÂMERA (calibração em %s/); verde de %.0f a %.0f s conforme a fila",
+            args.pasta,
+            params.min_green_s,
+            params.max_green_s,
+        )
+        run(
+            cfg,
+            timing,
+            heartbeat_s=cfg.heartbeat_s,
+            green_policy=QueuePolicy(bg, params, fallback_s=timing.green_s),
+            on_tick=view.update if view else None,
+        )
+    finally:
+        bg.stop()
+        cam.close()
+        if view:
+            view.close()
+
+
+class _LiveView:
+    """Janela do run --camera: câmera, caixas, fila e o estado atual de cada semáforo.
+
+    Chamada a cada volta do controlador (on_tick, ~20 vezes/s); só redesenha quando chega uma
+    leitura nova ou o semáforo muda. q/Esc ou fechar a janela encerra o controlador.
+    """
+
+    def __init__(self, vision, calib, bg: BackgroundCounter, folder: Path, args) -> None:
+        import cv2
+
+        self.cv2, self.vision, self.calib, self.bg = cv2, vision, calib, bg
+        self.photos = folder / "fotos"
+        self.win = "semaphor - controlador"
+        self._shown: tuple | None = None
+        self._view = None
+        _open_window(cv2, self.win, args.tela_cheia)
+        print(
+            "Janela aberta: fila contada pela câmera e cor atual de cada semáforo.\n"
+            f"  t = tela cheia   f = salvar foto em {self.photos}/   q / Esc = parar o controlador"
+        )
+
+    def update(self, _now: float, roads: dict[str, str]) -> None:
+        cv2 = self.cv2
+        reading = self.bg.latest()
+        stale = None
+        try:
+            self.bg.counts()
+        except CountUnavailable as e:  # mostra o aviso na janela
+            stale = f"verde fixo: {e}"
+        key_state = (reading.seq if reading else 0, tuple(sorted(roads.items())), stale)
+        if reading is not None and key_state != self._shown:
+            frame, extra, ms = reading.extra
+            boxes = extra if isinstance(extra, list) else None
+            fg = None if boxes is not None else extra
+            self._view = self.vision.draw_live_counts(
+                frame, self.calib, reading.counts, fg, ms, boxes=boxes, lights=roads, note=stale
+            )
+            cv2.imshow(self.win, self._view)
+            self._shown = key_state
+        key = cv2.waitKey(1) & 0xFF
+        if self._shown is not None and _window_closed(cv2, self.win, key):
+            raise KeyboardInterrupt  # o run() trata como Ctrl+C e encerra limpo
+        if key == ord("t"):
+            _toggle_fullscreen(cv2, self.win)
+        elif key == ord("f") and reading is not None:
+            self.photos.mkdir(parents=True, exist_ok=True)
+            name = time.strftime("%Y%m%d-%H%M%S")
+            cv2.imwrite(str(self.photos / f"{name}.png"), reading.extra[0])
+            cv2.imwrite(str(self.photos / f"{name}-contagem.png"), self._view)
+            print(f"Foto salva: {self.photos / name}.png  ({_fmt_counts(reading.counts)})")
+
+    def close(self) -> None:
+        self.cv2.destroyAllWindows()
 
 
 def cmd_simular(cfg: Config, args) -> None:
@@ -139,7 +260,7 @@ def _require_display(fallback: str) -> None:
 
     if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
         raise SystemExit(
-            f"erro: --ao-vivo precisa de tela (desktop do Pi ou ssh -X). Sem tela, use {fallback}."
+            f"erro: a janela precisa de tela (desktop do Pi ou ssh -X). Sem tela, use {fallback}."
         )
     if os.environ.get("DISPLAY"):
         # o OpenCV do pip não traz o plugin Wayland do Qt; via X11 (Xwayland) abre sem aviso
@@ -245,18 +366,23 @@ def cmd_calibrar(_cfg: Config, args) -> None:
 
 
 def _make_counter(cfg: Config, args, vision, calib):
-    """YOLO (padrão) ou o detector clássico, ambos sobre as faixas calibradas."""
-    if args.detector == "classico":
+    """YOLO (padrão) ou o detector clássico, ambos sobre as faixas calibradas.
+
+    As opções de detector só existem no `contar`; no `run --camera` valem as do .env.
+    """
+    if getattr(args, "detector", "yolo") == "classico":
         return vision.LaneCounter(calib, args.comprimento_carro)
-    if args.classes is not None:
-        classes = [c.strip() for c in args.classes.split(",") if c.strip()]
+    names = getattr(args, "classes", None)
+    if names is not None:
+        classes = [c.strip() for c in names.split(",") if c.strip()]
     else:
         classes = list(cfg.vision_classes)
+    conf = getattr(args, "conf", None)
     try:
         detector = vision.YoloDetector(
-            args.modelo or cfg.vision_model,
+            getattr(args, "modelo", None) or cfg.vision_model,
             classes,
-            conf=args.conf if args.conf is not None else cfg.vision_conf,
+            conf=conf if conf is not None else cfg.vision_conf,
             imgsz=cfg.vision_imgsz,
             track=cfg.vision_track,
             hold_frames=cfg.vision_hold,
@@ -484,6 +610,14 @@ def main() -> None:
     r.add_argument(
         "--chegadas", help="taxas por via, ex.: N=0.4,S=0.3,L=0.1,O=0.1 (padrão: ARRIVALS)"
     )
+    r.add_argument(
+        "--camera",
+        action="store_true",
+        help="fila contada pela câmera (YOLO, faixas do make calibrar) e janela ao vivo",
+    )
+    r.add_argument("--pasta", default="calibracao", help="calibração a usar (padrão: calibracao/)")
+    r.add_argument("--sem-janela", action="store_true", help="com --camera: só terminal")
+    r.add_argument("--tela-cheia", action="store_true", help="com --camera: janela em tela cheia")
     r.set_defaults(fn=cmd_run)
 
     m = sub.add_parser("simular", help="compara ciclo fixo e algoritmo de fila (offline, sem MQTT)")

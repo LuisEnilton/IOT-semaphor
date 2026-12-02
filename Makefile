@@ -1,5 +1,5 @@
 .PHONY: setup setup-pi setup-vision vision-export broker lint test fw-build fw-upload fw-test \
-	fw-monitor monitor run run-sim simular demo calibrar contar count snapshot
+	fw-monitor monitor run run-sim run-camera simular demo calibrar contar count snapshot
 VENV := $(CURDIR)/edge/.venv
 
 setup:        ## notebook: venv isolado + dependências
@@ -42,6 +42,8 @@ run:          ## controlador de fases (Pi comanda o ESP32); Ctrl+C para parar
 	cd edge && $(VENV)/bin/semaphor-edge run
 run-sim:      ## controlador com tráfego simulado e algoritmo de fila (verde dinâmico)
 	cd edge && $(VENV)/bin/semaphor-edge run --simulado
+run-camera:   ## controlador com a fila contada pela câmera + janela ao vivo (requer make calibrar)
+	cd edge && $(VENV)/bin/semaphor-edge run --camera $(ARGS)
 simular:      ## compara ciclo fixo x algoritmo de fila (offline, ~1 min)
 	cd edge && $(VENV)/bin/semaphor-edge simular
 demo: run     ## nome antigo do run

@@ -149,8 +149,27 @@ Pesos (`*.pt`, `*_ncnn_model/`), datasets e snapshots não vão para o git.
 desenvolver o controlador no notebook. No código, qualquer classe com `counts() -> dict[str, int]` serve
 como `VehicleCounter`.
 
-## Integração com o controlador (próximo passo)
+## 6. Controlador com a câmera (`make run-camera`)
 
-A inferência leva dezenas a centenas de ms. Ela **não pode** atrasar o reenvio de comandos a cada 1 s (heartbeat),
-que impede o ESP32 de voltar ao ciclo local. Por isso, rode o `YoloCounter` numa thread separada e deixe o controlador ler
-sempre a última contagem.
+```
+make calibrar                      # uma vez, maquete VAZIA (s salva)
+make run-camera                    # câmera + algoritmo de fila + janela ao vivo
+make run-camera ARGS=--tela-cheia  # já em tela cheia (t alterna)
+semaphor-edge run --camera --sem-janela   # sem tela (ssh)
+```
+
+O verde de cada grupo vem da fila contada pela câmera, pelo mesmo algoritmo do `run-sim` (maior fila ×
+`SEC_PER_VEHICLE`, entre `MIN_GREEN_S` e `MAX_GREEN_S`; ver [algoritmo-de-fila.md](algoritmo-de-fila.md)).
+A janela mostra a câmera, as caixas dos carrinhos, a fila de cada via e uma bolinha com a cor atual de cada
+semáforo. Teclas: `t` tela cheia, `f` salva foto em `edge/calibracao/fotos/`, `q`/Esc para o controlador
+(o ESP32 volta ao ciclo local em ~10 s).
+
+Como funciona:
+
+- A câmera e o YOLO (~1 s por leitura no Pi 5) rodam numa **thread** (`traffic.BackgroundCounter`). O
+  controlador lê só a **última contagem**, então o heartbeat de 1 s (regra 3) não atrasa: medido no Pi, o
+  laço de 50 ms do controlador ficou em no máximo 56 ms com o YOLO rodando.
+- Ao iniciar, espera a primeira leitura (o modelo leva ~3 s para carregar).
+- **Sem contagem** (câmera travada, erro ou leitura com mais de 5 s): aquele verde usa o tempo fixo
+  `GREEN_S`, com aviso no log e na janela. As vias A e B continuam alternando, então nenhuma fica sem verde.
+- As opções do detector vêm do `.env` (`VISION_*`); a calibração, de `edge/calibracao/` (`--pasta`).

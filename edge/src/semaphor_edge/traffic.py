@@ -4,16 +4,24 @@
   vai implementar a mesma interface.
 - SimulatedTraffic: tráfego simulado. Veículos chegam aleatoriamente em cada via e
   saem durante o verde. Também mede o tempo de espera (métrica D3).
+- BackgroundCounter: roda uma contagem lenta (câmera + YOLO, ~1 s) numa thread e entrega a
+  última leitura na hora, para não atrasar o heartbeat do controlador.
 """
 
 from __future__ import annotations
 
+import logging
 import random
+import threading
+import time
 from collections import deque
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Protocol
+from typing import Any, Protocol
 
 from .protocol import ROADS
+
+log = logging.getLogger("semaphor_edge")
 
 # Cenário padrão: via A (N/S) mais carregada que a via B (L/O). Veículos por segundo.
 DEFAULT_ARRIVALS = {"N": 0.35, "S": 0.3, "L": 0.1, "O": 0.1}
@@ -115,3 +123,92 @@ class SimulatedTraffic:
         self.stats.pending = sum(len(q) for q in self._queues.values())
         self.stats.pending_wait_s = sum(now - t for q in self._queues.values() for t in q)
         return self.stats
+
+
+class CountUnavailable(RuntimeError):
+    """A contagem não está disponível agora (câmera sem leitura ou leitura velha demais)."""
+
+
+@dataclass(frozen=True)
+class Reading:
+    at: float  # relógio (monotonic) do fim da leitura
+    counts: dict[str, int]
+    extra: Any  # o que a fonte quiser guardar junto (ex.: frame e caixas, para a janela)
+    seq: int  # número da leitura, para saber se chegou uma nova
+
+
+class BackgroundCounter:
+    """VehicleCounter que lê `read()` sem parar numa thread e devolve a última contagem.
+
+    `read()` devolve (contagens, extra). `counts()` não bloqueia: devolve a última leitura ou
+    levanta CountUnavailable se ainda não houve leitura ou se ela tem mais de `max_age_s`
+    (câmera travada). Erros de `read()` são registrados e a leitura é tentada de novo.
+    """
+
+    def __init__(
+        self,
+        read: Callable[[], tuple[dict[str, int], Any]],
+        max_age_s: float = 5.0,
+        retry_s: float = 1.0,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._read = read
+        self.max_age_s = max_age_s
+        self._retry_s = retry_s
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._latest: Reading | None = None
+        self._last_error: str | None = None
+        self._stop = threading.Event()
+        self._new = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def step(self) -> bool:
+        """Faz uma leitura (a thread chama em laço). Devolve False se `read()` falhou."""
+        try:
+            counts, extra = self._read()
+        except Exception as e:  # câmera/modelo: registra e tenta de novo
+            msg = f"{type(e).__name__}: {e}"
+            if msg != self._last_error:
+                log.warning("contagem falhou (%s); tentando de novo", msg)
+                self._last_error = msg
+            return False
+        if self._last_error is not None:
+            log.info("contagem voltou")
+            self._last_error = None
+        with self._lock:
+            seq = self._latest.seq + 1 if self._latest else 1
+            self._latest = Reading(self._clock(), dict(counts), extra, seq)
+        self._new.set()
+        return True
+
+    def latest(self) -> Reading | None:
+        with self._lock:
+            return self._latest
+
+    def counts(self) -> dict[str, int]:
+        r = self.latest()
+        if r is None:
+            raise CountUnavailable("ainda sem leitura da câmera")
+        age = self._clock() - r.at
+        if age > self.max_age_s:
+            raise CountUnavailable(f"última leitura da câmera há {age:.0f} s")
+        return dict(r.counts)
+
+    def wait_first(self, timeout_s: float) -> bool:
+        """Espera a primeira leitura (o modelo leva alguns segundos para carregar)."""
+        return self._new.wait(timeout_s)
+
+    def start(self) -> None:
+        def loop() -> None:
+            while not self._stop.is_set():
+                if not self.step():
+                    self._stop.wait(self._retry_s)
+
+        self._thread = threading.Thread(target=loop, name="contagem", daemon=True)
+        self._thread.start()
+
+    def stop(self, timeout_s: float = 5.0) -> None:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout_s)
