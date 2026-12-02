@@ -95,8 +95,16 @@ Quem faz isso é o controlador de fases (`make run` / `semaphor-edge run`, códi
 
 Com `make run-sim`, o Pi usa o **verde dinâmico**: ao abrir uma via, dá tempo para escoar a maior fila dela
 (fila × 1 s por veículo), entre **3 e 15 s**. Como as vias A e B continuam se alternando, nenhuma fica mais de
-21 s sem verde. Por enquanto as filas vêm de um **tráfego simulado** (`ARRIVALS` no `edge/.env`); a câmera
-(visão computacional) vai fornecer a contagem real pela mesma interface (`VehicleCounter`).
+21 s sem verde. As filas vêm de um **tráfego simulado** (`ARRIVALS` no `edge/.env`) ou, com `make run-camera`, da
+**câmera** (abaixo).
+
+### Visão computacional
+
+A câmera do Pi fica sobre a maquete. `make calibrar` abre a câmera ao vivo para posicionar a câmera e, com a maquete **vazia**, acha sozinho as
+4 vias e as faixas de chegada (pelas quadras e pelo tracejado), sem desenhar regiões à mão. `make contar` conta os
+carrinhos em cada faixa de chegada com o YOLOE (~1 s por leitura no Pi 5). `make run-camera` liga a contagem ao
+controlador: o verde de cada via sai da fila vista pela câmera, com uma janela ao vivo mostrando a fila e a cor
+de cada semáforo ([docs/visao.md](docs/visao.md), seção 6). Estudo de viabilidade e limitações: [docs/visao-viabilidade.md](docs/visao-viabilidade.md).
 
 `make simular` compara o ciclo fixo com o algoritmo em tempo simulado, pelo **tempo médio de espera por
 veículo**. No cenário com a via A mais carregada, a espera cai de ~58 s para ~9 s.

@@ -86,12 +86,21 @@ Visão técnica e regras do código: [AGENTS.md](../AGENTS.md). Arquitetura: [RE
 
 - [ ] **E4.1 (P0)** Captura com picamera2 no Pi e calibração das regiões de interesse (ROI) de cada via
   na imagem da maquete (arquivo de configuração, não fixo no código).
+  *Andamento:* `make calibrar` acha as vias automaticamente (sem ROI manual) e salva em `edge/calibracao/`.
+  Falta validar com a câmera apontada para a maquete. Estudo: [visao-viabilidade.md](visao-viabilidade.md).
 - [ ] **E4.2 (P1)** Detector clássico com OpenCV (subtração de fundo + contornos por ROI) implementando
   `VehicleCounter`. Primeira versão funcional.
+  *Andamento:* `vision.LaneCounter`/`CameraCounter` ("modelo de pista": textura/cor por faixa de chegada;
+  96–99% em cenas sintéticas) e `make contar`. Hoje o padrão é o YOLOE (ver visao.md). Ligado ao `run`
+  numa thread: `make run-camera` (2026-12-02).
 - [ ] **E4.3 (P1)** Avaliar precisão e FPS do detector na maquete (iluminação real da apresentação).
 - [ ] **E4.4 (P2)** Dataset com fotos dos carrinhos e fine-tuning de YOLO exportado para NCNN, se o
   detector clássico não for suficiente (decisão a partir de E4.3).
 - [ ] **E4.5 (P2)** Visualização de debug: imagem com ROIs e contagens desenhadas (para ajustar e para a demo).
+  *Andamento:* `conferencia.png` (calibrar) e `contagem.png` (contar); janelas ao vivo em `make calibrar`,
+  `make contar` e `make run-camera` (esta com a cor de cada semáforo), com tela cheia (`t`).
+- [ ] **E4.6 (P1)** Enquadramento: hoje cabem só 1–2 carrinhos por faixa de chegada, e o verde ficaria sempre
+  no mínimo. Afastar a câmera, alongar os braços ou ajustar `SEC_PER_VEHICLE` (decisão da equipe).
 
 ## E5. Implantação no Pi (M4)
 

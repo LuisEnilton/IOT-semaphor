@@ -7,6 +7,10 @@ dependencies = ["paho-mqtt>=2.1", "bleak>=0.22"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "ruff>=0.6", "platformio>=6.1"]
+# visão computacional (calibrar/contar/count); picamera2 vem do apt no Pi, não do pip
+vision = ["opencv-python>=4.8", "numpy>=1.24"]
+# detector YOLO (no Pi: torch CPU; ver docs/visao.md). lap: associação do rastreador ByteTrack
+yolo = ["ultralytics>=8.4", "lap>=0.5.12"]
 
 [project.scripts]
 semaphor-edge = "semaphor_edge.cli:main"

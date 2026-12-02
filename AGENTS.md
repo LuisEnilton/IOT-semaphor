@@ -25,24 +25,35 @@ firmware/
   include/secrets.example.h modelo de Wi-Fi/broker (secrets.h é local e ignorado pelo git)
   src/main.cpp              Wi-Fi/MQTT não bloqueantes, modos local/remote/test, LEDs, validação de conflito
 edge/
-  pyproject.toml            pacote semaphor-edge (paho-mqtt); extras dev: pytest, ruff, platformio
-  .env.example              MQTT_HOST, MQTT_PORT, INTERSECTION_ID (.env é local)
+  pyproject.toml            pacote semaphor-edge (paho-mqtt); extras dev (pytest, ruff, platformio)
+                            e vision (ultralytics, só no Pi)
+  .env.example              MQTT_*, INTERSECTION_ID, VISION_* (.env é local)
+  rois.example.json         polígonos de cada via na imagem (rois.json é local)
   src/semaphor_edge/
     config.py               lê .env + variáveis de ambiente
     protocol.py             ROADS, STATES, ROAD_GROUP, has_conflict(), build_cmd() com validação
     phases.py               Timing, Phase, PhaseController (lógica pura, relógio injetável), start_phase_for()
     runner.py               Runner (heartbeat, retomada segura), StateMonitor (avisos), run() com paho-mqtt
-    traffic.py              VehicleCounter (interface), SimulatedTraffic (filas e espera), parse_arrivals()
+    traffic.py              VehicleCounter (interface), SimulatedTraffic (filas e espera), parse_arrivals(),
+                            BackgroundCounter (contagem lenta numa thread, ex.: câmera), CountUnavailable
     policy.py               QueueParams, QueuePolicy: verde = maior fila × s/veículo, entre mín. e máx.
     simulation.py           simulate()/compare(): ciclo fixo × fila em tempo simulado (sem MQTT)
+    counting.py             ROIs manuais: count_by_roi, TrackHold, Smoother, SimulatedCounter (puro)
+    lanes.py                visão: detect_layout() acha as 4 vias na foto da maquete vazia (sem ROI manual)
+    vision.py               visão: Calibration, YoloDetector (YOLO26 + ByteTrack), YoloLaneCounter (faixas
+                            automáticas), YoloCounter (rois.json), LaneCounter (clássico), Camera (picamera2)
     emergency.py            EmergencyParams, ProximityDetector: RSSI -> pedido de prioridade (lógica pura)
     ble.py                  BleScanner: scan BLE (bleak) numa thread; único módulo que importa bleak
-    cli.py                  semaphor-edge run [--simulado] [--ambulancia] | simular | ble-scan | monitor | set
-  tests/                    test_protocol, test_phases, test_runner, test_traffic_policy, test_emergency
+    cli.py                  semaphor-edge run [--simulado | --camera] [--ambulancia] | simular | ble-scan |
+                            monitor | set VIA=ESTADO... | calibrar | contar | count [--sim] [--show] | snapshot
+  tests/                    test_protocol, test_phases, test_runner, test_traffic_policy, test_emergency,
+                            test_counting, test_vision
+  experiments/visao/        protótipo e avaliação de viabilidade da visão (cenas sintéticas; não é o pacote)
 infra/mosquitto/            config do broker do Docker (notebook)
 docker-compose.yml          broker local para desenvolver sem o Pi
-docs/                       mqtt-topics.md (contrato), testando-esp32.md, algoritmo-de-fila.md,
-                            veiculo-de-emergencia.md, BACKLOG.md
+docs/                       mqtt-topics.md (contrato), testando-esp32.md (testes), algoritmo-de-fila.md,
+                            veiculo-de-emergencia.md, visao.md (câmera + YOLO), visao-viabilidade.md
+                            (vias automáticas), BACKLOG.md
 .github/workflows/ci.yml    lint + testes do edge e build do firmware
 Makefile                    todos os comandos do dia a dia
 ```
@@ -62,10 +73,15 @@ Sempre use o Makefile; ele aponta para `edge/.venv` (o `pio` também está lá, 
 | `make broker` | Sobe o Mosquitto via Docker no notebook |
 | `make run` | Controlador de fases: Pi comanda o ESP32 (tempos do `edge/.env`), heartbeat de 1 s. `make demo` é apelido |
 | `make run-sim` | `run` com tráfego simulado e algoritmo de fila (verde dinâmico, 3–15 s) |
+| `make run-camera` | `run` com a fila contada pela **câmera** (YOLO numa thread, faixas do `make calibrar`) e janela ao vivo com a cor de cada semáforo (`t` tela cheia, `f` foto, `q` para). `ARGS=--tela-cheia`; sem tela: `semaphor-edge run --camera --sem-janela` |
 | `make run-amb` | `run --ambulancia`: prioridade para a ambulância (celular por Bluetooth, `EMERGENCY_*` no `.env`) |
 | `make ble-scan` | Calibração: RSSI do celular da ambulância (`ARGS=--todos` lista todos os dispositivos) |
 | `make simular` | Compara ciclo fixo × algoritmo de fila offline (tempo médio de espera), ~1 s |
 | `make monitor` | Assina `semaphor/<id>/#` e imprime tudo |
+| `make setup-vision` / `make vision-export` | No Pi: instala OpenCV + Ultralytics / exporta YOLO26n para NCNN |
+| `make calibrar` | Visão: janela com a câmera ao vivo e as vias achadas a cada quadro, para posicionar a câmera; com a maquete **vazia**, `s` salva em `edge/calibracao/` (`r` gira rótulos, `q` sai). Sem tela: `semaphor-edge calibrar` |
+| `make contar` | Visão: janela ao vivo com as caixas do **YOLO** (`VISION_*` do `.env`, com ByteTrack) e a fila de cada via nas faixas calibradas (`--detector classico` = sem rede neural); `f` salva foto, `q` sai |
+| `make count` / `make snapshot` | YOLO com ROIs **manuais** (`rois.json`) em janela / salva um frame da câmera |
 
 **Antes de concluir qualquer mudança:** `make lint test` (Python) e `make fw-build` (firmware).
 O CI roda exatamente isso.
@@ -105,7 +121,10 @@ Semáforos físicos S1..S4 = vias `N`, `L`, `S`, `O`. Via **A** = N + S, via **B
 7. **Pinos.** `setup()` põe todos os pinos em OUTPUT/LOW antes de qualquer outra coisa. Não use 1 e 3
    (Serial) nem 6–11 (flash). 0, 2 e 15 são pinos de boot: o código não pode depender do estado deles
    antes do `setup()`.
-8. **Python ≥ 3.10** (notebook com 3.10, Pi OS Bookworm com 3.11). Não use sintaxe de versões mais novas.
+8. **Python ≥ 3.10** (notebook com 3.10, Pi com Raspberry Pi OS Trixie e Python 3.13). Não use sintaxe
+   de versões mais novas.
+9. **Visão fora do CI.** `ultralytics`, `picamera2` e `cv2` só podem ser importados dentro de `vision.py`
+   (e dentro de funções). Testes e `counting.py` não podem depender deles.
 
 ## Como modificar (receitas)
 
@@ -130,8 +149,17 @@ mantêm a duração cheia. Qualquer mudança aí precisa manter `test_random_pri
 Outra fonte de pedido (ex.: botão, MQTT) é só outra função `priority`. O limite de tempo do pedido fica em
 `ProximityDetector`, não no controlador, para sobreviver à ressincronização. Não há mudança no protocolo MQTT.
 
-**Nova fonte de contagem (ex.: câmera, E4):** implemente `VehicleCounter.counts() -> dict[str, int]` e passe
-para `QueuePolicy` no lugar do `SimulatedTraffic`.
+**Nova fonte de contagem:** implemente `VehicleCounter.counts() -> dict[str, int]` e passe para `QueuePolicy`
+no lugar do `SimulatedTraffic`. Fonte lenta (câmera + YOLO, ~1 s)? Embrulhe em `traffic.BackgroundCounter`
+(thread; `counts()` devolve a última leitura sem bloquear e levanta `CountUnavailable` se ela for velha,
+e aí a `QueuePolicy` usa o verde fixo). Nunca chame algo lento dentro do laço do `run` (regra 3). Exemplo
+pronto: `cli._run_camera` (`make run-camera`).
+
+**Visão (calibrar/contar):** `lanes.py` e `vision.py` importam OpenCV no topo; a CLI só os importa dentro
+de `cmd_calibrar`/`cmd_contar`, para os outros comandos não dependerem do extra `vision`. Os testes de visão
+usam uma maquete sintética desenhada em `tests/test_vision.py` (com `importorskip("cv2")`); o CI instala o
+`opencv-python-headless`. Mudou a heurística? Rode também `edge/experiments/visao/avalia_*.py`
+(robustez em centenas de cenas) e compare com os números de `docs/visao-viabilidade.md`.
 
 **Novo estado de luz** (ex.: `flash_red`): adicione ao enum `LightState` e a `STATE_NAMES` em `main.cpp`,
 trate em `render()` (sempre via `showColor()`), adicione a `STATES` em `protocol.py`, decida se ele conta
@@ -149,7 +177,11 @@ no `.env` do edge. Os tópicos já são separados por ID.
 Novos comandos de CLI vão em `cli.py` (subparser + função `cmd_*`).
 
 **Dependências Python:** adicione em `edge/pyproject.toml`. Pacotes que dependem de hardware do Pi
-(picamera2, libcamera) vêm do **apt**, não do pip.
+(picamera2, libcamera) vêm do **apt**, não do pip. Dependências só do Pi vão no extra `vision`.
+
+**Visão computacional:** tutorial em [docs/visao.md](docs/visao.md). Mudar o que conta como veículo =
+`VISION_CLASSES` no `.env`; regiões das vias = `edge/rois.json`; estabilidade da contagem =
+`VISION_EXCLUDE` (mãos), `VISION_CONF`, `VISION_TRACK`, `VISION_HOLD`, `VISION_SMOOTH` (tabela de ajuste no docs/visao.md). Pesos e datasets não vão para o git.
 
 ## Testar com hardware
 
@@ -167,6 +199,7 @@ Gravar firmware sobrescreve o que está na placa; só faça isso se a tarefa ped
 
 ## Particularidades do ambiente
 
+- **Câmera:** OV5647 (Camera Module v1.3) no CSI do Pi 5, detectada pelo `rpicam-hello --list-cameras`.
 - **Maquete atual:** os 4 semáforos (12 LEDs) estão montados. Mapa de pinos no README.
 - **GPIO 0** tem o LED verde do S1: se a placa não iniciar após reset (`waiting for download`), é ele
   puxando o pino para LOW no boot. Solução: mover esse LED para um pino livre (25, 26, 27, 32, 33).
@@ -192,6 +225,12 @@ Feito e testado com hardware:
   heartbeat 1 s, avisos de `offline`/modo local/divergência, retomada pelo amarelo ao assumir e após reboot do ESP32.
 - Broker no Pi (`make setup-pi`) e ciclo completo Pi → ESP32 → Pi validado.
 - Documentação: README (arquitetura), contrato MQTT, tutorial de testes do ESP32.
+- Contagem de fila: `counting.py` (ROIs, suavização, simulador, com testes), `vision.py` (câmera +
+  YOLO26) e a CLI `count`/`snapshot`. Testado no Pi: o export NCNN, a captura pela OV5647 e a
+  contagem por ROI no `bus.jpg` (de 150 a 400 ms por leitura). Ainda não testado com a câmera sobre a
+  maquete.
+- `make setup-vision` instala o torch **CPU** antes do ultralytics. Sem isso, o pip baixa torch com
+  CUDA (cerca de 4,5 GB de pacotes `nvidia-*` inúteis no Pi).
 
 Feito e testado sem hardware (falta testar na maquete, E8.4): prioridade para veículo de emergência por
 Bluetooth (`make run-amb`, `make ble-scan`).
@@ -202,7 +241,11 @@ Limitações conhecidas:
 
 - `onMessage()` no firmware não verifica o tópico (só há um assinado hoje).
 - `mqtt.connect()` pode bloquear ~alguns segundos se o broker não responder, atrasando a fase do ciclo local.
-- A contagem de veículos ainda é simulada (`run --simulado`); a câmera vem no E4. O `run` não roda como serviço (E5).
+- A contagem pela câmera está ligada ao controlador (`make run-camera`, testado no Pi em 2026-12-02 com o
+  ESP32 seguindo os comandos), mas a precisão ainda não foi validada na maquete real (E4.3). O `run` não roda
+  como serviço (E5).
+- Com o enquadramento atual da câmera cabem só 1–2 carrinhos por faixa de chegada (ver
+  `docs/visao-viabilidade.md`, seção 3).
 - Broker anônimo e sem TLS.
 - Prioridade de emergência sem autenticação: qualquer aparelho que anuncie `EMERGENCY_NAME` ganha o verde.
 
@@ -214,9 +257,11 @@ Resumo:
 1. ~~Controlador de fases~~ (feito: `make run`). Tempos mantidos em 5/2/1 s (decisão D1).
 2. ~~Contagem simulada~~ e 3. ~~Algoritmo de fila~~ (feitos: `make run-sim`, `make simular`; resultados no BACKLOG, E3.3).
 4. **Serviço no Pi:** unit systemd para o `semaphor-edge run` iniciar no boot (E5).
-5. **Visão computacional:** captura com picamera2 e detecção de veículos (OpenCV clássico como primeiro
-   passo; YOLO via NCNN depois, provavelmente com fine-tuning para os carrinhos da maquete), implementando a
-   mesma interface do item 2.
+5. **Visão computacional:** vias automáticas (`make calibrar`) e contagem com YOLO26 + ByteTrack sobre as
+   faixas (`make contar`); estudos em `docs/visao.md` e `docs/visao-viabilidade.md`. Controlador com a
+   câmera: `make run-camera`. Falta: validar na maquete real (E4.3) e decidir o enquadramento. O YOLO COCO não
+   reconheceu o carrinho visto de cima; o padrão agora é o YOLOE-26n prompt-free (qualquer objeto, filtro
+   por tamanho da caixa, ~1 s/leitura). Fine-tuning (E4.4) foi descartado por enquanto.
 6. **Qualidade:** filtro de tópico no firmware, testes da CLI.
 7. **Rede e segurança:** rede da UFPI (decisão D2): reserva de IP do Pi na TI (R1); autenticação no Mosquitto
    se sair da rede de desenvolvimento.

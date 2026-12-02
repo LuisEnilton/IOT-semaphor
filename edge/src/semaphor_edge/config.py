@@ -26,6 +26,24 @@ class Config:
     max_green_s: float = 15.0
     sec_per_vehicle: float = 1.0
     arrivals: str = "N=0.35,S=0.3,L=0.1,O=0.1"
+    vision_model: str = "yoloe-26n-seg-pf.pt"
+    vision_classes: tuple[str, ...] = ()  # vazio = qualquer classe
+    vision_exclude: tuple[str, ...] = (  # mãos que posicionam os carrinhos
+        "person",
+        "hand",
+        "arm",
+        "glove",
+        "man",
+        "woman",
+        "child",
+        "skin",
+    )
+    vision_conf: float = 0.3
+    vision_imgsz: int = 480
+    vision_track: bool = True
+    vision_hold: int = 2
+    vision_smooth: int = 3
+    rois_path: str = "rois.json"
     emergency_name: str = "AMB-1"
     emergency_road: str = "N"
     emergency_enter_dbm: float = -60.0
@@ -48,6 +66,24 @@ class Config:
             max_green_s=float(os.getenv("MAX_GREEN_S", "15")),
             sec_per_vehicle=float(os.getenv("SEC_PER_VEHICLE", "1")),
             arrivals=os.getenv("ARRIVALS", "N=0.35,S=0.3,L=0.1,O=0.1"),
+            vision_model=os.getenv("VISION_MODEL", "yoloe-26n-seg-pf.pt"),
+            vision_classes=tuple(
+                c.strip() for c in os.getenv("VISION_CLASSES", "").split(",") if c.strip()
+            ),
+            vision_exclude=tuple(
+                c.strip()
+                for c in os.getenv(
+                    "VISION_EXCLUDE", "person,hand,arm,glove,man,woman,child,skin"
+                ).split(",")
+                if c.strip()
+            ),
+            vision_conf=float(os.getenv("VISION_CONF", "0.3")),
+            vision_imgsz=int(os.getenv("VISION_IMGSZ", "480")),
+            vision_track=os.getenv("VISION_TRACK", "1").strip().lower()
+            not in ("0", "false", "no", "nao", "não"),
+            vision_hold=int(os.getenv("VISION_HOLD", "2")),
+            vision_smooth=int(os.getenv("VISION_SMOOTH", "3")),
+            rois_path=os.getenv("ROIS_PATH", "rois.json"),
             emergency_name=os.getenv("EMERGENCY_NAME", "AMB-1"),
             emergency_road=os.getenv("EMERGENCY_ROAD", "N").upper(),
             emergency_enter_dbm=float(os.getenv("EMERGENCY_ENTER_DBM", "-60")),

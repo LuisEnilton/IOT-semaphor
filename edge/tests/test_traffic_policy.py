@@ -3,7 +3,12 @@ import pytest
 from semaphor_edge.phases import Phase, PhaseController, Timing, roads_for
 from semaphor_edge.policy import QueueParams, QueuePolicy
 from semaphor_edge.simulation import compare, simulate
-from semaphor_edge.traffic import SimulatedTraffic, parse_arrivals
+from semaphor_edge.traffic import (
+    BackgroundCounter,
+    CountUnavailable,
+    SimulatedTraffic,
+    parse_arrivals,
+)
 
 ALL_RED = dict.fromkeys("NLSO", "red")
 A_GREEN = roads_for(Phase.A_GREEN)
@@ -78,3 +83,59 @@ def test_simulation_is_reproducible():
     a = simulate({"N": 0.2, "L": 0.2}, 120, Timing(), adaptive=True, seed=3)
     b = simulate({"N": 0.2, "L": 0.2}, 120, Timing(), adaptive=True, seed=3)
     assert a.avg_wait_s == b.avg_wait_s and a.served == b.served
+
+
+class FakeClock:
+    def __init__(self):
+        self.t = 0.0
+
+    def __call__(self):
+        return self.t
+
+
+def test_background_counter_returns_latest_reading_without_blocking():
+    clock = FakeClock()
+    reads = iter([({"N": 2, "L": 0, "S": 1, "O": 0}, "frame1"), ({"N": 3}, "frame2")])
+    bg = BackgroundCounter(lambda: next(reads), max_age_s=5.0, clock=clock)
+    with pytest.raises(CountUnavailable, match="sem leitura"):
+        bg.counts()
+    assert bg.step()
+    assert bg.counts()["N"] == 2 and bg.latest().extra == "frame1"
+    clock.t = 1.0
+    assert bg.step()
+    assert bg.counts() == {"N": 3} and bg.latest().seq == 2
+
+
+def test_background_counter_stale_reading_and_errors():
+    clock = FakeClock()
+    calls = {"n": 0}
+
+    def read():
+        calls["n"] += 1
+        if calls["n"] > 1:
+            raise RuntimeError("câmera desconectada")
+        return {"N": 4}, None
+
+    bg = BackgroundCounter(read, max_age_s=5.0, clock=clock)
+    assert bg.step()
+    assert not bg.step()  # erro não derruba nada; mantém a última leitura
+    clock.t = 4.0
+    assert bg.counts() == {"N": 4}
+    clock.t = 6.0  # leitura velha: câmera travada
+    with pytest.raises(CountUnavailable, match="há 6 s"):
+        bg.counts()
+
+
+def test_background_counter_thread_starts_and_stops():
+    bg = BackgroundCounter(lambda: ({"N": 1}, None))
+    bg.start()
+    assert bg.wait_first(2.0)
+    bg.stop()
+    assert bg.counts() == {"N": 1}
+
+
+def test_queue_policy_falls_back_to_fixed_green_without_count():
+    bg = BackgroundCounter(lambda: ({}, None))  # nunca leu
+    policy = QueuePolicy(bg, QueueParams(3, 15, 1.0), fallback_s=5.0)
+    assert policy("A") == 5.0
+    assert QueuePolicy(bg, QueueParams(3, 15, 1.0))("B") == 3.0  # padrão: verde mínimo

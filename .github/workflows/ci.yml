@@ -7,7 +7,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: { python-version: "3.11" }
-      - run: pip install -e "edge[dev]"
+      - run: pip install -e "edge[dev]" opencv-python-headless numpy
       - run: ruff check edge && ruff format --check edge
       - run: cd edge && pytest
   firmware:

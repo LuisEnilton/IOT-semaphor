@@ -8,9 +8,19 @@ __pycache__/
 .pio/
 # Segredos / config local
 .env
+# Visão: calibração e imagens locais
+edge/calibracao/
 firmware/include/secrets.h
+edge/rois.json
+# Modelos e datasets de visão (pesados; baixe/exporte localmente)
+*.pt
+*_ncnn_model/
+datasets/
+runs/
+snapshots/
 # Editor / SO
 .DS_Store
 .vscode/*
 !.vscode/extensions.json
 !.vscode/settings.json
+edge/mobileclip*.ts
