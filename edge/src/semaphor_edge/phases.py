@@ -3,10 +3,16 @@
 Ciclo: A verde -> A amarelo -> vermelho geral -> B verde -> B amarelo -> vermelho geral -> ...
 Via A = N + S, via B = L + O (ver protocol.ROAD_GROUP). O tempo é sempre passado de fora
 (`now`, em segundos), o que torna a lógica testável sem `time.sleep`.
+
+Prioridade (veículo de emergência, ver emergency.py): `set_priority("A")` segura o verde de A,
+encerra o verde de B (passando pelo amarelo e vermelho geral, sempre com a duração cheia) e faz o
+próximo verde ser o de A. Ao retirar a prioridade, o verde segurado vai para o amarelo e o ciclo
+normal continua.
 """
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
@@ -51,6 +57,9 @@ _GROUP_STATES = {
     Phase.RED_AFTER_B: ("red", "red"),
 }
 
+_GREEN_GROUP = {Phase.A_GREEN: "A", Phase.B_GREEN: "B"}
+_GREEN_OF = {"A": Phase.A_GREEN, "B": Phase.B_GREEN}
+
 # Recebe o grupo ("A" ou "B") ao entrar no verde e devolve a duração do verde em segundos.
 # É o ponto de encaixe do algoritmo de fila (E3); o padrão usa Timing.green_s.
 GreenPolicy = Callable[[str], float]
@@ -85,9 +94,12 @@ class PhaseController:
         timing: Timing | None = None,
         green_policy: GreenPolicy | None = None,
         start: Phase = Phase.RED_AFTER_B,
+        priority: str | None = None,
     ) -> None:
         self.timing = timing or Timing()
         self._green_policy = green_policy or (lambda _group: self.timing.green_s)
+        _check_group(priority)
+        self.priority = priority
         self._enter(start, now)
 
     def _duration_for(self, phase: Phase) -> float:
@@ -103,7 +115,42 @@ class PhaseController:
     def _enter(self, phase: Phase, now: float) -> None:
         self.phase = phase
         self.phase_start = now
-        self.phase_duration = self._duration_for(phase)
+        if self.priority is not None and _GREEN_GROUP.get(phase) == self.priority:
+            # Verde aberto pela prioridade: dura enquanto ela durar e acaba logo que ela sair.
+            self._normal_duration = 0.0
+            self.phase_duration = math.inf
+        else:
+            self._normal_duration = self.phase_duration = self._duration_for(phase)
+
+    def _next_phase(self) -> Phase:
+        if self.priority is not None and self.phase in (Phase.RED_AFTER_A, Phase.RED_AFTER_B):
+            return _GREEN_OF[self.priority]
+        return self.phase.next
+
+    def set_priority(self, group: str | None) -> None:
+        """Pede (grupo "A"/"B") ou retira (None) a prioridade. Não troca de fase aqui: a troca
+        acontece no próximo `update()`, que continua avançando uma fase por vez.
+
+        Só o verde é afetado. Amarelo e vermelho geral sempre cumprem a duração cheia.
+        """
+        _check_group(group)
+        if group == self.priority:
+            return
+        self.priority = group
+        green_group = _GREEN_GROUP.get(self.phase)
+        if green_group is None:
+            return  # amarelo/vermelho geral: terminam normalmente; _next_phase escolhe o verde
+        if group == green_group:
+            self.phase_duration = math.inf  # segura o verde
+        elif group is None:
+            self.phase_duration = self._normal_duration  # volta ao tempo normal (ou encerra)
+        else:
+            self.phase_duration = 0.0  # verde do outro grupo: encerra já, indo para o amarelo
+
+    @property
+    def holding(self) -> bool:
+        """True se o verde atual está segurado pela prioridade."""
+        return math.isinf(self.phase_duration)
 
     def update(self, now: float) -> bool:
         """Avança no máximo uma fase. Retorna True se a fase mudou.
@@ -113,9 +160,14 @@ class PhaseController:
         """
         if now - self.phase_start < self.phase_duration:
             return False
-        self._enter(self.phase.next, now)
+        self._enter(self._next_phase(), now)
         return True
 
     @property
     def roads(self) -> dict[str, str]:
         return roads_for(self.phase)
+
+
+def _check_group(group: str | None) -> None:
+    if group not in (None, "A", "B"):
+        raise ValueError(f"grupo de prioridade inválido: {group!r} (use 'A', 'B' ou None)")

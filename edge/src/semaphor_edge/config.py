@@ -44,6 +44,12 @@ class Config:
     vision_hold: int = 2
     vision_smooth: int = 3
     rois_path: str = "rois.json"
+    emergency_name: str = "AMB-1"
+    emergency_road: str = "N"
+    emergency_enter_dbm: float = -60.0
+    emergency_exit_dbm: float = -72.0
+    emergency_lost_s: float = 3.0
+    emergency_max_s: float = 30.0
 
     @classmethod
     def load(cls) -> "Config":
@@ -78,4 +84,10 @@ class Config:
             vision_hold=int(os.getenv("VISION_HOLD", "2")),
             vision_smooth=int(os.getenv("VISION_SMOOTH", "3")),
             rois_path=os.getenv("ROIS_PATH", "rois.json"),
+            emergency_name=os.getenv("EMERGENCY_NAME", "AMB-1"),
+            emergency_road=os.getenv("EMERGENCY_ROAD", "N").upper(),
+            emergency_enter_dbm=float(os.getenv("EMERGENCY_ENTER_DBM", "-60")),
+            emergency_exit_dbm=float(os.getenv("EMERGENCY_EXIT_DBM", "-72")),
+            emergency_lost_s=float(os.getenv("EMERGENCY_LOST_S", "3")),
+            emergency_max_s=float(os.getenv("EMERGENCY_MAX_S", "30")),
         )

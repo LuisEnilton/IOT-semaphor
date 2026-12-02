@@ -91,3 +91,49 @@ def test_monitor_status():
     assert m.on_status("online") is None
     ok, _ = m.on_status("offline")
     assert not ok
+
+
+def run_steps(runner, t, until, dt=0.05):
+    while t < until:
+        runner.step(t)
+        t = round(t + dt, 6)
+    return t
+
+
+def test_priority_holds_green_and_heartbeat_continues():
+    request = {"group": None}
+    runner, sent = make_runner(priority=lambda _now: request["group"])
+    runner.observe_state(None, None)
+    t = run_steps(runner, 0.0, 3.0)  # A verde desde 1 s
+    request["group"] = "A"
+    n = len(sent)
+    t = run_steps(runner, t, 30.0)
+    assert runner.controller.phase is Phase.A_GREEN
+    assert len(sent) - n >= 26  # heartbeat a cada 1 s durante o verde segurado
+    assert all(roads == A_GREEN for roads in sent[n:])
+    request["group"] = None
+    run_steps(runner, t, t + 0.2)
+    assert runner.controller.phase is Phase.A_YELLOW
+
+
+def test_priority_survives_resync():
+    runner, sent = make_runner(priority=lambda _now: "B")
+    runner.observe_state(None, None)
+    t = run_steps(runner, 0.0, 5.0)
+    assert runner.controller.phase is Phase.B_GREEN
+    runner.observe_state("local", A_GREEN)  # ESP32 reiniciou no ciclo local com A verde
+    t = run_steps(runner, t, t + 10.0)
+    assert runner.controller.priority == "B"
+    assert runner.controller.phase is Phase.B_GREEN  # A amarelo -> vermelho -> B segurado
+
+
+def test_priority_logs_start_and_end(caplog):
+    request = {"group": "A"}
+    runner, _ = make_runner(priority=lambda _now: request["group"])
+    runner.observe_state(None, None)
+    with caplog.at_level("INFO", logger="semaphor_edge"):
+        t = run_steps(runner, 0.0, 2.0)
+        request["group"] = None
+        run_steps(runner, t, t + 0.2)
+    text = caplog.text
+    assert "EMERGÊNCIA" in text and "via A (N/S)" in text and "emergência encerrada" in text

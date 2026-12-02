@@ -156,6 +156,7 @@ make calibrar                      # uma vez, maquete VAZIA (s salva)
 make run-camera                    # câmera + algoritmo de fila + janela ao vivo
 make run-camera ARGS=--tela-cheia  # já em tela cheia (t alterna)
 semaphor-edge run --camera --sem-janela   # sem tela (ssh)
+make run-camera ARGS=--ambulancia       # + prioridade da ambulância (docs/veiculo-de-emergencia.md)
 ```
 
 O verde de cada grupo vem da fila contada pela câmera, pelo mesmo algoritmo do `run-sim` (maior fila ×
