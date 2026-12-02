@@ -189,10 +189,12 @@ def run(
     tick_s: float = 0.05,
     on_tick: Callable[[float, dict[str, str]], None] | None = None,
     emergency: EmergencyParams | None = None,
+    priority: PrioritySource | None = None,
 ) -> None:
     """Roda até Ctrl+C. `on_tick(now, roads)` é chamado a cada volta com o estado atual
     das vias (usado para avançar o tráfego simulado). Com `emergency`, escaneia Bluetooth e dá
-    prioridade à via da ambulância quando o celular chega perto."""
+    prioridade à via da ambulância quando o celular chega perto. Ou passe `priority` pronto (ex.:
+    `start_emergency()` chamado por fora, como no run --camera, para a janela mostrar o estado)."""
     cmd_topic = topic(cfg.intersection_id, "cmd")
     state_topic = topic(cfg.intersection_id, "state")
     status_topic = topic(cfg.intersection_id, "status")
@@ -207,7 +209,11 @@ def run(
         if client.is_connected():
             client.publish(cmd_topic, payload, qos=1)
 
-    scanner, priority = _start_emergency(emergency) if emergency else (None, None)
+    if emergency and priority:
+        raise ValueError("use emergency ou priority, não os dois")
+    scanner = None
+    if emergency:
+        scanner, priority, _ = start_emergency(emergency)
     runner = Runner(publish, time.monotonic(), timing, heartbeat_s, green_policy, priority=priority)
 
     def on_connect(c, _userdata, _flags, reason_code, _props) -> None:
@@ -262,8 +268,12 @@ def run(
         client.loop_stop()
 
 
-def _start_emergency(params: EmergencyParams):
-    """Liga o scanner BLE ao detector. Se o Bluetooth falhar, o controlador segue sem prioridade."""
+def start_emergency(params: EmergencyParams):
+    """Liga o scanner BLE ao detector. Se o Bluetooth falhar, o controlador segue sem prioridade.
+
+    Devolve (scanner, priority, detector): `priority` vai para o `run(priority=...)`; o detector
+    serve para mostrar o estado (ex.: janela do run --camera). Quem chama para o scanner no fim.
+    """
     from .ble import BleScanner
 
     detector = ProximityDetector(params)
@@ -300,4 +310,4 @@ def _start_emergency(params: EmergencyParams):
             )
         return group
 
-    return scanner, priority
+    return scanner, priority, detector

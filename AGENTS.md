@@ -74,6 +74,7 @@ Sempre use o Makefile; ele aponta para `edge/.venv` (o `pio` também está lá, 
 | `make run` | Controlador de fases: Pi comanda o ESP32 (tempos do `edge/.env`), heartbeat de 1 s. `make demo` é apelido |
 | `make run-sim` | `run` com tráfego simulado e algoritmo de fila (verde dinâmico, 3–15 s) |
 | `make run-camera` | `run` com a fila contada pela **câmera** (YOLO numa thread, faixas do `make calibrar`) e janela ao vivo com a cor de cada semáforo (`t` tela cheia, `f` foto, `q` para). `ARGS=--tela-cheia`; sem tela: `semaphor-edge run --camera --sem-janela` |
+| `make run-camera-amb` | `run --camera --ambulancia`: fila pela câmera e, quando o celular da ambulância chega perto, prioridade interrompendo o ciclo (janela com borda vermelha e aviso) |
 | `make run-amb` | `run --ambulancia`: prioridade para a ambulância (celular por Bluetooth, `EMERGENCY_*` no `.env`) |
 | `make ble-scan` | Calibração: RSSI do celular da ambulância (`ARGS=--todos` lista todos os dispositivos) |
 | `make simular` | Compara ciclo fixo × algoritmo de fila offline (tempo médio de espera), ~1 s |
@@ -146,7 +147,8 @@ Parâmetros no `.env`: `MIN_GREEN_S`, `MAX_GREEN_S`, `SEC_PER_VEHICLE`, `ARRIVAL
 o `Runner` recebe `priority(now) -> "A" | "B" | None` e chama `PhaseController.set_priority()`. A preempção só
 mexe no verde (segura o da via pedida, encerra o da outra e escolhe o próximo verde); amarelo e vermelho geral
 mantêm a duração cheia. Qualquer mudança aí precisa manter `test_random_priority_never_breaks_safety` passando.
-Outra fonte de pedido (ex.: botão, MQTT) é só outra função `priority`. O limite de tempo do pedido fica em
+Outra fonte de pedido (ex.: botão, MQTT) é só outra função `priority`, passada ao `run(priority=...)`
+(o `run --camera` faz assim com `runner.start_emergency`, para a janela mostrar a ambulância). O limite de tempo do pedido fica em
 `ProximityDetector`, não no controlador, para sobreviver à ressincronização. Não há mudança no protocolo MQTT.
 
 **Nova fonte de contagem:** implemente `VehicleCounter.counts() -> dict[str, int]` e passe para `QueuePolicy`

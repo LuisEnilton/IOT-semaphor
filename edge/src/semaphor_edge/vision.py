@@ -482,11 +482,13 @@ def draw_live_counts(
     boxes: Sequence[Detection] | None = None,
     lights: dict[str, str] | None = None,
     note: str | None = None,
+    alert: bool = False,
 ) -> np.ndarray:
     """Tela da contagem ao vivo: draw_counts (+ caixas do YOLO) + barra com a fila de cada via.
 
     `lights` (estado de cada via) desenha uma bolinha com a cor do semáforo antes da fila;
-    `note` é um aviso em amarelo no topo da imagem (ex.: câmera sem leitura).
+    `note` é um aviso no topo da imagem (ex.: câmera sem leitura), em amarelo, ou em vermelho com
+    borda vermelha na imagem se `alert` (ex.: ambulância interrompendo o ciclo).
     """
     img = draw_counts(frame, calib, counts, fg)
     if boxes is not None:
@@ -510,11 +512,14 @@ def draw_live_counts(
     info = (f"{ms:.0f} ms  |  " if ms is not None else "") + "f foto  t tela cheia  q sair"
     size = cv2.getTextSize(info, font, 0.45, 1)[0][0]
     cv2.putText(out, info, (w - size - 8, h + 26), font, 0.45, (200, 200, 200), 1, cv2.LINE_AA)
+    if alert:
+        cv2.rectangle(out, (0, 0), (w - 1, h - 1), (40, 40, 255), 8)
     if note:
         text = ascii_text(note)
         tw = cv2.getTextSize(text, font, 0.6, 2)[0][0]
         cv2.rectangle(out, (0, 0), (tw + 16, 30), (0, 0, 0), -1)
-        cv2.putText(out, text, (8, 21), font, 0.6, (0, 220, 255), 2, cv2.LINE_AA)
+        color = (60, 60, 255) if alert else (0, 220, 255)
+        cv2.putText(out, text, (8, 21), font, 0.6, color, 2, cv2.LINE_AA)
     return out
 
 

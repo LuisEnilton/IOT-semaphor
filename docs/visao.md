@@ -156,7 +156,7 @@ make calibrar                      # uma vez, maquete VAZIA (s salva)
 make run-camera                    # câmera + algoritmo de fila + janela ao vivo
 make run-camera ARGS=--tela-cheia  # já em tela cheia (t alterna)
 semaphor-edge run --camera --sem-janela   # sem tela (ssh)
-make run-camera ARGS=--ambulancia       # + prioridade da ambulância (docs/veiculo-de-emergencia.md)
+make run-camera-amb                # + ambulância pelo celular (docs/veiculo-de-emergencia.md)
 ```
 
 O verde de cada grupo vem da fila contada pela câmera, pelo mesmo algoritmo do `run-sim` (maior fila ×
@@ -174,3 +174,6 @@ Como funciona:
 - **Sem contagem** (câmera travada, erro ou leitura com mais de 5 s): aquele verde usa o tempo fixo
   `GREEN_S`, com aviso no log e na janela. As vias A e B continuam alternando, então nenhuma fica sem verde.
 - As opções do detector vêm do `.env` (`VISION_*`); a calibração, de `edge/calibracao/` (`--pasta`).
+- Com `make run-camera-amb`, o celular da ambulância (Bluetooth, `EMERGENCY_*`) interrompe o ciclo da
+  fila: a janela ganha borda vermelha e o aviso `AMBULÂNCIA na via L (RSSI -63 dBm): verde para o grupo
+  B`. Se o Bluetooth falhar, a janela avisa e o controlador segue só com a câmera.
