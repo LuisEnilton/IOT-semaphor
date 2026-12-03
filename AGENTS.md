@@ -44,6 +44,9 @@ edge/
                             automáticas), YoloCounter (rois.json), LaneCounter (clássico), Camera (picamera2)
     emergency.py            EmergencyParams, ProximityDetector: RSSI -> pedido de prioridade (lógica pura)
     ble.py                  BleScanner: scan BLE (bleak) numa thread; único módulo que importa bleak
+    dashboard.py            painel web (run --painel): DashboardState, EventLogHandler, DashboardServer
+                            (http.server numa thread; /, /api/estado, /camera.mjpg); sem cv2 nem MQTT
+    dashboard.html          a página do painel (HTML/CSS/JS num arquivo, sem CDN)
     cli.py                  semaphor-edge run [--simulado | --camera] [--ambulancia] | simular | ble-scan |
                             monitor | set VIA=ESTADO... | calibrar | contar | count [--sim] [--show] | snapshot
   tests/                    test_protocol, test_phases, test_runner, test_traffic_policy, test_emergency,
@@ -53,7 +56,7 @@ infra/mosquitto/            config do broker do Docker (notebook)
 docker-compose.yml          broker local para desenvolver sem o Pi
 docs/                       mqtt-topics.md (contrato), testando-esp32.md (testes), algoritmo-de-fila.md,
                             veiculo-de-emergencia.md, visao.md (câmera + YOLO), visao-viabilidade.md
-                            (vias automáticas), BACKLOG.md
+                            (vias automáticas), painel.md (painel web e roteiro de demo), BACKLOG.md
 .github/workflows/ci.yml    lint + testes do edge e build do firmware
 Makefile                    todos os comandos do dia a dia
 ```
@@ -74,7 +77,8 @@ Sempre use o Makefile; ele aponta para `edge/.venv` (o `pio` também está lá, 
 | `make run` | Controlador de fases: Pi comanda o ESP32 (tempos do `edge/.env`), heartbeat de 1 s. `make demo` é apelido |
 | `make run-sim` | `run` com tráfego simulado e algoritmo de fila (verde dinâmico, 3–15 s) |
 | `make run-camera` | `run` com a fila contada pela **câmera** (YOLO numa thread, faixas do `make calibrar`) e janela ao vivo com a cor de cada semáforo (`t` tela cheia, `f` foto, `q` para). `ARGS=--tela-cheia`; sem tela: `semaphor-edge run --camera --sem-janela` |
-| `make run-camera-amb` | `run --camera --ambulancia`: fila pela câmera e, quando o celular da ambulância chega perto, prioridade interrompendo o ciclo (janela com borda vermelha e aviso) |
+| `make run-camera-amb` | `run --camera --ambulancia --painel`: fila pela câmera, ambulância pelo celular interrompendo o ciclo e **painel web** em `http://<pi>:8080` (fase, motivo do verde, ESP32, RSSI, linha do tempo; [docs/painel.md](docs/painel.md)) |
+| `make painel-sim` | Ensaio do painel sem câmera: `run --simulado --ambulancia --painel` |
 | `make run-amb` | `run --ambulancia`: prioridade para a ambulância (celular por Bluetooth, `EMERGENCY_*` no `.env`) |
 | `make ble-scan` | Calibração: RSSI do celular da ambulância (`ARGS=--todos` lista todos os dispositivos) |
 | `make simular` | Compara ciclo fixo × algoritmo de fila offline (tempo médio de espera), ~1 s |

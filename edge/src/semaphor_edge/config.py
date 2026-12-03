@@ -50,6 +50,7 @@ class Config:
     emergency_exit_dbm: float = -72.0
     emergency_lost_s: float = 3.0
     emergency_max_s: float = 30.0
+    dashboard_port: int = 8080  # painel web (run --painel)
 
     @classmethod
     def load(cls) -> "Config":
@@ -90,4 +91,5 @@ class Config:
             emergency_exit_dbm=float(os.getenv("EMERGENCY_EXIT_DBM", "-72")),
             emergency_lost_s=float(os.getenv("EMERGENCY_LOST_S", "3")),
             emergency_max_s=float(os.getenv("EMERGENCY_MAX_S", "30")),
+            dashboard_port=int(os.getenv("DASHBOARD_PORT", "8080")),
         )

@@ -77,6 +77,45 @@ def _setup_logging() -> None:
     )
 
 
+def _start_dashboard(cfg: Config, args, timing: Timing):
+    """run --painel: estado + servidor HTTP do painel web (só leitura). Devolve ambos."""
+    from .dashboard import DashboardServer, DashboardState, EventLogHandler
+
+    state = DashboardState(cfg.intersection_id, timing, camera_max_age_s=CAMERA_MAX_AGE_S)
+    port = args.porta if args.porta is not None else cfg.dashboard_port
+    try:
+        server = DashboardServer(state, args.host, port)
+    except OSError as e:
+        raise SystemExit(
+            f"erro: não consegui abrir o painel na porta {port} ({e}); use --porta"
+        ) from None
+    logging.getLogger("semaphor_edge").addHandler(EventLogHandler(state))
+    server.start()
+    urls = [f"http://localhost:{server.port}"]
+    if args.host != "127.0.0.1":
+        ip = _lan_ip()
+        if ip:
+            urls.append(f"http://{ip}:{server.port}  (outros aparelhos na mesma rede)")
+    print("Painel web: " + "\n             ".join(urls), flush=True)
+    if args.abrir:
+        import webbrowser
+
+        webbrowser.open(urls[0])
+    return state, server
+
+
+def _lan_ip() -> str | None:
+    """IP do Pi na rede local (rota padrão; nenhum pacote é enviado)."""
+    import socket
+
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("10.255.255.255", 1))
+            return s.getsockname()[0]
+    except OSError:
+        return None
+
+
 def cmd_run(cfg: Config, args) -> None:
     _setup_logging()
     if args.camera and args.simulado:
@@ -84,21 +123,41 @@ def cmd_run(cfg: Config, args) -> None:
     try:
         timing = _timing(cfg, args)
         emergency = _emergency_params(cfg) if args.ambulancia else None
-        if args.camera:
-            _run_camera(cfg, args, timing, emergency)
-            return
-        green_policy = on_tick = None
-        if args.simulado:
-            params = _queue_params(cfg)
-            arrivals = parse_arrivals(args.chegadas or cfg.arrivals)
-            traffic = SimulatedTraffic(arrivals, headway_s=params.sec_per_vehicle)
-            logging.getLogger("semaphor_edge").info(
-                "tráfego SIMULADO, chegadas/s %s; verde de %.0f a %.0f s conforme a fila",
-                arrivals,
-                params.min_green_s,
-                params.max_green_s,
-            )
-            green_policy, on_tick = QueuePolicy(traffic, params), traffic.update
+    except ValueError as e:
+        raise SystemExit(f"erro: {e}") from None
+    dashboard, server = _start_dashboard(cfg, args, timing) if args.painel else (None, None)
+    try:
+        _run_mode(cfg, args, timing, emergency, dashboard)
+    except ValueError as e:
+        raise SystemExit(f"erro: {e}") from None
+    finally:
+        if server:
+            server.stop()
+
+
+def _run_mode(cfg: Config, args, timing: Timing, emergency, dashboard) -> None:
+    if args.camera:
+        _run_camera(cfg, args, timing, emergency, dashboard)
+        return
+    green_policy = on_tick = priority = scanner = None
+    if args.simulado:
+        params = _queue_params(cfg)
+        arrivals = parse_arrivals(args.chegadas or cfg.arrivals)
+        traffic = SimulatedTraffic(arrivals, headway_s=params.sec_per_vehicle)
+        logging.getLogger("semaphor_edge").info(
+            "tráfego SIMULADO, chegadas/s %s; verde de %.0f a %.0f s conforme a fila",
+            arrivals,
+            params.min_green_s,
+            params.max_green_s,
+        )
+        green_policy, on_tick = QueuePolicy(traffic, params), traffic.update
+        if dashboard:
+            dashboard.attach_policy(green_policy, "simulado", traffic.counts)
+    if emergency and dashboard:  # Bluetooth ligado aqui para o painel mostrar a ambulância
+        scanner, priority, detector = start_emergency(emergency)
+        dashboard.attach_emergency(detector, scanner)
+        emergency = None
+    try:
         run(
             cfg,
             timing,
@@ -106,9 +165,12 @@ def cmd_run(cfg: Config, args) -> None:
             green_policy=green_policy,
             on_tick=on_tick,
             emergency=emergency,
+            priority=priority,
+            dashboard=dashboard,
         )
-    except ValueError as e:
-        raise SystemExit(f"erro: {e}") from None
+    finally:
+        if scanner:
+            scanner.stop()
 
 
 def cmd_ble_scan(cfg: Config, args) -> None:
@@ -158,7 +220,7 @@ def cmd_ble_scan(cfg: Config, args) -> None:
 
 
 def _run_camera(
-    cfg: Config, args, timing: Timing, emergency: EmergencyParams | None = None
+    cfg: Config, args, timing: Timing, emergency: EmergencyParams | None = None, dashboard=None
 ) -> None:
     """Controlador com a fila contada pela câmera (YOLO sobre as faixas do make calibrar).
 
@@ -187,11 +249,21 @@ def _run_camera(
         frame = cam.read()
         t0 = time.perf_counter()
         counts, extra = counter.count(frame)
-        return counts, (frame, extra, (time.perf_counter() - t0) * 1000)
+        ms = (time.perf_counter() - t0) * 1000
+        if dashboard:  # quadro anotado em JPEG, ainda nesta thread (não atrasa o controlador)
+            img = vision.draw_camera_frame(frame, calib, counts, extra)
+            dashboard.set_camera(counts, ms, vision.encode_jpeg(img))
+        return counts, (frame, extra, ms)
 
     bg = BackgroundCounter(read, max_age_s=CAMERA_MAX_AGE_S)
-    # O Bluetooth é ligado aqui (e não dentro do run) para a janela mostrar a ambulância.
+    # O Bluetooth é ligado aqui (e não dentro do run) para a janela e o painel mostrarem a
+    # ambulância.
     scanner, priority, detector = start_emergency(emergency) if emergency else (None, None, None)
+    policy = QueuePolicy(bg, params, fallback_s=timing.green_s)
+    if dashboard:
+        dashboard.attach_policy(policy, "câmera")
+        if detector:
+            dashboard.attach_emergency(detector, scanner)
     view = None
     if not args.sem_janela:
         view = _LiveView(vision, calib, bg, Path(args.pasta), args, scanner, detector)
@@ -212,9 +284,10 @@ def _run_camera(
             cfg,
             timing,
             heartbeat_s=cfg.heartbeat_s,
-            green_policy=QueuePolicy(bg, params, fallback_s=timing.green_s),
+            green_policy=policy,
             on_tick=view.update if view else None,
             priority=priority,
+            dashboard=dashboard,
         )
     finally:
         if scanner:
@@ -728,6 +801,16 @@ def main() -> None:
     r.add_argument("--pasta", default="calibracao", help="calibração a usar (padrão: calibracao/)")
     r.add_argument("--sem-janela", action="store_true", help="com --camera: só terminal")
     r.add_argument("--tela-cheia", action="store_true", help="com --camera: janela em tela cheia")
+    r.add_argument(
+        "--painel",
+        action="store_true",
+        help="painel web (estado do semáforo, fila e ambulância) em http://<pi>:DASHBOARD_PORT",
+    )
+    r.add_argument("--porta", type=int, help="porta do painel (padrão: DASHBOARD_PORT, 8080)")
+    r.add_argument(
+        "--host", default="0.0.0.0", help="endereço do painel (127.0.0.1 = só no próprio Pi)"
+    )
+    r.add_argument("--abrir", action="store_true", help="abre o painel no navegador do Pi")
     r.set_defaults(fn=cmd_run)
 
     b = sub.add_parser(

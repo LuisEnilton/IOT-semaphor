@@ -523,6 +523,24 @@ def draw_live_counts(
     return out
 
 
+def draw_camera_frame(
+    frame: np.ndarray, calib: Calibration, counts: dict[str, int], extra
+) -> np.ndarray:
+    """Quadro da câmera para o painel web: faixas com a fila e as caixas (sem a barra de baixo).
+    `extra` = caixas do YOLO (lista) ou máscara do detector clássico."""
+    if isinstance(extra, list):
+        return draw_boxes(draw_counts(frame, calib, counts, None), extra)
+    return draw_counts(frame, calib, counts, extra)
+
+
+def encode_jpeg(img: np.ndarray, quality: int = 80) -> bytes:
+    """JPEG para o MJPEG do painel (o dashboard.py não importa o OpenCV)."""
+    ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, quality])
+    if not ok:
+        raise ValueError("falha ao codificar o quadro em JPEG")
+    return buf.tobytes()
+
+
 class Camera:
     """Picamera2 entregando frames BGR (formato do OpenCV). Só no Pi (picamera2 vem do apt)."""
 

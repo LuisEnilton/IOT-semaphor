@@ -1,0 +1,407 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Semáforo inteligente</title>
+<style>
+  :root {
+    --bg: #0d1117; --card: #161b22; --line: #30363d; --text: #e6edf3; --muted: #8b949e;
+    --red: #ff4d4f; --yellow: #ffc53d; --green: #3fd46b; --blue: #58a6ff; --amb: #ff3b3b;
+    --N: #ff6b6b; --L: #4ade80; --S: #60a5fa; --O: #facc15;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  body { display: flex; flex-direction: column; padding: 14px 18px; gap: 12px; }
+  header { display: flex; align-items: center; gap: 18px; flex-wrap: wrap; }
+  header h1 { font-size: 24px; margin: 0; letter-spacing: .3px; }
+  header .sub { color: var(--muted); font-size: 15px; }
+  .badges { margin-left: auto; display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .badge { border: 1px solid var(--line); border-radius: 999px; padding: 5px 12px; font-size: 14px;
+    display: flex; gap: 7px; align-items: center; background: var(--card); white-space: nowrap; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--muted); }
+  .ok .dot { background: var(--green); } .warn .dot { background: var(--yellow); }
+  .bad .dot { background: var(--red); }
+  #clock { font-variant-numeric: tabular-nums; font-size: 18px; color: var(--muted); }
+
+  #banner { display: none; background: var(--amb); color: #fff; font-weight: 800; font-size: 26px;
+    text-align: center; padding: 10px; border-radius: 10px; letter-spacing: .5px;
+    animation: pulse 1s ease-in-out infinite; }
+  #banner.on { display: block; }
+  @keyframes pulse { 50% { filter: brightness(1.35); } }
+  #warnings { display: flex; gap: 8px; flex-wrap: wrap; }
+  .warning { background: #3b2e00; border: 1px solid var(--yellow); color: var(--yellow);
+    border-radius: 8px; padding: 6px 12px; font-size: 15px; }
+
+  main { flex: 1; display: grid; gap: 12px; min-height: 0;
+    grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) auto; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 14px;
+    min-height: 0; display: flex; flex-direction: column; gap: 10px; overflow: hidden; }
+  .card h2 { margin: 0; font-size: 14px; text-transform: uppercase; letter-spacing: 1.2px;
+    color: var(--muted); font-weight: 600; }
+  body.emergency .card.amb { border-color: var(--amb); box-shadow: 0 0 0 2px var(--amb) inset; }
+
+  #cam { grid-row: 1 / span 2; }
+  #camwrap { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center;
+    background: #000; border-radius: 8px; overflow: hidden; position: relative; }
+  #camwrap img { max-width: 100%; max-height: 100%; object-fit: contain; }
+  #camwrap .none { color: var(--muted); font-size: 18px; text-align: center; padding: 20px; }
+  #queues { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+  .q { border-radius: 10px; background: #0b0f14; border: 1px solid var(--line); padding: 8px 10px;
+    display: flex; align-items: center; gap: 10px; }
+  .q .lamp { width: 22px; height: 22px; border-radius: 50%; flex: none;
+    box-shadow: 0 0 12px currentColor; }
+  .q .name { font-weight: 800; font-size: 20px; }
+  .q .n { margin-left: auto; font-size: 30px; font-weight: 800; font-variant-numeric: tabular-nums; }
+  .q .unit { color: var(--muted); font-size: 13px; }
+  .qsrc { color: var(--muted); font-size: 14px; }
+
+  #right { display: grid; grid-template-rows: auto minmax(0, 1fr); gap: 12px; min-height: 0; }
+  #ctrl .row { display: flex; gap: 16px; align-items: flex-start; }
+  #inter { flex: none; width: clamp(150px, 30vh, 290px); aspect-ratio: 1; border-radius: 8px; }
+  #phasebox { flex: 1; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+  #phase { font-size: 30px; font-weight: 800; }
+  #phase.green { color: var(--green); } #phase.yellow { color: var(--yellow); }
+  #phase.red { color: var(--red); }
+  .bar { height: 14px; background: #0b0f14; border-radius: 999px; overflow: hidden;
+    border: 1px solid var(--line); }
+  .bar > div { height: 100%; width: 0; background: var(--blue); transition: width .25s linear; }
+  #remain { font-size: 18px; font-variant-numeric: tabular-nums; }
+  #why { font-size: 16px; line-height: 1.4; background: #0b0f14; border-radius: 8px; padding: 10px;
+    border-left: 4px solid var(--blue); }
+  #why b { color: #fff; }
+  #cycle { display: flex; gap: 3px; flex-wrap: wrap; align-items: center; }
+  #cycle span { font-size: 12px; padding: 3px 6px; border-radius: 6px; border: 1px solid var(--line);
+    color: var(--muted); white-space: nowrap; }
+  #cycle i { color: var(--muted); font-style: normal; font-size: 12px; }
+  #cycle span.cur { color: #000; font-weight: 700; }
+  #cycle span.cur.green { background: var(--green); } #cycle span.cur.yellow { background: var(--yellow); }
+  #cycle span.cur.red { background: var(--red); }
+  .lightsnote { color: var(--muted); font-size: 13px; }
+
+  #amb .top { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+  #ambstate { font-size: 20px; font-weight: 800; padding: 4px 14px; border-radius: 999px;
+    background: #222; }
+  #ambstate.prioridade { background: var(--amb); color: #fff; }
+  #ambstate.expirou { background: var(--yellow); color: #000; }
+  #ambstate.longe, #ambstate.sem_sinal { background: #2d333b; color: var(--muted); }
+  #ambstate.erro { background: #5c1d1d; color: #ffb3b3; }
+  #rssi { font-size: 30px; font-weight: 800; font-variant-numeric: tabular-nums; margin-left: auto; }
+  #rssi small { font-size: 15px; color: var(--muted); font-weight: 400; }
+  #chart { width: 100%; flex: 1; min-height: 46px; }
+  #hold { display: flex; align-items: center; gap: 10px; font-size: 15px; }
+  #hold .bar { flex: 1; } #hold .bar > div { background: var(--amb); }
+  .explain { color: var(--muted); font-size: 13px; line-height: 1.35; }
+
+  #events { grid-column: 2; max-height: clamp(110px, 19vh, 170px); }
+  #evlist { list-style: none; margin: 0; padding: 0; overflow: hidden; display: flex;
+    flex-direction: column; gap: 3px; font-size: 14px; }
+  #evlist li { display: flex; gap: 10px; }
+  #evlist .t { color: var(--muted); font-variant-numeric: tabular-nums; flex: none; }
+  #evlist .warning { color: var(--yellow); background: none; border: 0; padding: 0; font-size: 14px; }
+  #evlist .error { color: var(--red); }
+  #evlist .amb { color: var(--amb); font-weight: 700; }
+
+  #offline { display: none; position: fixed; inset: 0; background: rgba(0,0,0,.75);
+    align-items: center; justify-content: center; font-size: 26px; z-index: 9; }
+  #offline.on { display: flex; }
+  @media (max-height: 820px) {  /* notebook/projetor 1366x768 */
+    body { padding: 10px 14px; gap: 8px; } main, #right { gap: 8px; }
+    header h1 { font-size: 20px; } .card { padding: 10px 12px; gap: 7px; }
+    #banner { font-size: 20px; padding: 6px; } #phase { font-size: 24px; } #rssi { font-size: 24px; }
+    #why { font-size: 14px; padding: 7px 9px; } #ambstate { font-size: 16px; }
+    .q .n { font-size: 24px; } .q .name { font-size: 17px; } .explain { display: none; }
+  }
+  @media (max-width: 1000px) {
+    main { grid-template-columns: 1fr; grid-template-rows: auto; }
+    #cam { grid-row: auto; } #events { grid-column: auto; } #camwrap { min-height: 260px; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>Semáforo inteligente</h1>
+  <span class="sub" id="sub">cruzamento</span>
+  <div class="badges">
+    <span class="badge" id="bBroker"><span class="dot"></span>Broker MQTT</span>
+    <span class="badge" id="bEsp"><span class="dot"></span>ESP32</span>
+    <span class="badge" id="bSrc"><span class="dot"></span>Contagem</span>
+    <span id="clock">--:--:--</span>
+  </div>
+</header>
+<div id="banner">PRIORIDADE PARA AMBULÂNCIA</div>
+<div id="warnings"></div>
+
+<main>
+  <section class="card" id="cam">
+    <h2>Câmera sobre a maquete · fila por via</h2>
+    <div id="camwrap"><div class="none" id="camnone">Sem câmera neste modo</div></div>
+    <div id="queues"></div>
+    <div class="qsrc" id="qsrc"></div>
+  </section>
+
+  <div id="right">
+    <section class="card" id="ctrl">
+      <h2>Semáforos</h2>
+      <div class="row">
+        <svg id="inter" viewBox="0 0 300 300" aria-label="cruzamento visto de cima"></svg>
+        <div id="phasebox">
+          <div id="phase">aguardando o controlador…</div>
+          <div class="bar"><div id="pbar"></div></div>
+          <div id="remain"></div>
+          <div id="why"></div>
+          <div id="cycle"></div>
+          <div class="lightsnote" id="lightsnote"></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="card amb" id="amb">
+      <h2>Veículo de emergência (Bluetooth)</h2>
+      <div class="top">
+        <span id="ambstate">—</span>
+        <span id="ambroad"></span>
+        <span id="rssi">— <small>dBm</small></span>
+      </div>
+      <svg id="chart"></svg>
+      <div id="hold"><span>Prioridade</span><div class="bar"><div id="hbar"></div></div>
+        <span id="htext">—</span></div>
+      <div class="explain" id="ambexplain"></div>
+    </section>
+  </div>
+
+  <section class="card" id="events">
+    <h2>Linha do tempo</h2>
+    <ul id="evlist"></ul>
+  </section>
+</main>
+<div id="offline">Sem conexão com o Raspberry Pi… tentando de novo</div>
+
+<script>
+"use strict";
+const ROADS = ["N", "L", "S", "O"];
+const ROAD_NAME = { N: "Norte", L: "Leste", S: "Sul", O: "Oeste" };
+const LIGHT = { red: "#ff4d4f", yellow: "#ffc53d", flash_yellow: "#ffc53d", green: "#3fd46b",
+  off: "#3a3f47" };
+const CYCLE = [["A_GREEN", "Verde A"], ["A_YELLOW", "Amarelo A"], ["RED_AFTER_A", "Vermelho"],
+  ["B_GREEN", "Verde B"], ["B_YELLOW", "Amarelo B"], ["RED_AFTER_B", "Vermelho"]];
+const $ = (id) => document.getElementById(id);
+const fmt = (x, d = 1) => (x == null ? "—" : x.toFixed(d).replace(".", ","));
+const esc = (s) => String(s).replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
+let camStarted = false;
+
+function badge(id, cls, text) {
+  const el = $(id); el.className = "badge " + cls;
+  el.lastChild.textContent = text;
+}
+
+// --- cruzamento visto de cima (SVG) ---------------------------------------------------------
+// Vias: vertical x 120..180, horizontal y 120..180. Mão direita: N chega pela metade esquerda.
+const LIGHT_POS = { N: [92, 56], L: [188, 64], S: [188, 188], O: [92, 188] };
+const LANE = { N: [135, 60], S: [165, 240], L: [240, 135], O: [60, 165] };
+const LABEL = { N: [165, 22], S: [135, 290], L: [282, 170], O: [18, 140] };
+function drawIntersection(lights, counts, amb) {
+  const s = [];
+  s.push('<rect width="300" height="300" fill="#1d2128"/>');
+  s.push('<rect x="120" y="0" width="60" height="300" fill="#c9cec5"/>');
+  s.push('<rect x="0" y="120" width="300" height="60" fill="#c9cec5"/>');
+  for (let t = 6; t < 112; t += 18) {
+    s.push(`<rect x="149" y="${t}" width="2" height="10" fill="#555"/>`);
+    s.push(`<rect x="149" y="${300 - t - 10}" width="2" height="10" fill="#555"/>`);
+    s.push(`<rect x="${t}" y="149" width="10" height="2" fill="#555"/>`);
+    s.push(`<rect x="${300 - t - 10}" y="149" width="10" height="2" fill="#555"/>`);
+  }
+  for (const r of ROADS) {
+    const [x, y] = LIGHT_POS[r], st = (lights || {})[r] || "off";
+    s.push(`<rect x="${x}" y="${y}" width="20" height="56" rx="5" fill="#0b0b0b" stroke="#444"/>`);
+    ["red", "yellow", "green"].forEach((c, i) => {
+      const on = st === c || (c === "yellow" && st === "flash_yellow");
+      s.push(`<circle cx="${x + 10}" cy="${y + 10 + i * 18}" r="7" fill="${on ? LIGHT[c] : "#262626"}"` +
+        (on ? ` style="filter: drop-shadow(0 0 5px ${LIGHT[c]})"` : "") + "/>");
+    });
+    const [lx, ly] = LABEL[r];
+    s.push(`<text x="${lx}" y="${ly}" text-anchor="middle" fill="var(--${r})" font-size="20" font-weight="800" stroke="#0d1117" stroke-width="3" paint-order="stroke">${r}</text>`);
+    s.push(`<text x="${x + 10}" y="${y + 70}" text-anchor="middle" fill="#8b949e" font-size="11">${r}</text>`);
+    const [qx, qy] = LANE[r], n = counts ? counts[r] : null;
+    if (n != null) {
+      s.push(`<circle cx="${qx}" cy="${qy}" r="14" fill="#0d1117" stroke="var(--${r})" stroke-width="2"/>`);
+      s.push(`<text x="${qx}" y="${qy + 6}" text-anchor="middle" fill="#fff" font-size="17" font-weight="800">${n}</text>`);
+    }
+  }
+  if (amb && (amb.state === "prioridade" || amb.state === "expirou")) {
+    const [ax, ay] = LANE[amb.road], vertical = amb.road === "N" || amb.road === "S";
+    const off = { N: [0, 32], S: [0, -32], L: [-32, 0], O: [32, 0] }[amb.road];
+    const cx = ax + off[0], cy = ay + off[1], w = vertical ? 18 : 30, h = vertical ? 30 : 18;
+    s.push(`<g class="ambicon"><rect x="${cx - w / 2}" y="${cy - h / 2}" width="${w}" height="${h}" rx="3" fill="#fff" stroke="#ff3b3b" stroke-width="2"/>` +
+      `<rect x="${cx - 6}" y="${cy - 1.5}" width="12" height="3" fill="#ff3b3b"/><rect x="${cx - 1.5}" y="${cy - 6}" width="3" height="12" fill="#ff3b3b"/>` +
+      `<circle cx="${cx}" cy="${cy - h / 2 - 4}" r="3.5" fill="#3b82f6"><animate attributeName="fill" values="#3b82f6;#ff3b3b;#3b82f6" dur=".6s" repeatCount="indefinite"/></circle></g>`);
+  }
+  $("inter").innerHTML = s.join("");
+}
+
+// --- gráfico do RSSI --------------------------------------------------------------------------
+const YMIN = -100, YMAX = -30;
+let W = 600, H = 130;
+const ypos = (v) => H - ((Math.max(YMIN, Math.min(YMAX, v)) - YMIN) / (YMAX - YMIN)) * H;
+const xpos = (t) => W + (t / 60) * W;
+function drawChart(e) {
+  const el = $("chart");  // usa o tamanho real: o texto não estica em telas grandes
+  W = Math.max(100, el.clientWidth); H = Math.max(40, el.clientHeight);
+  el.setAttribute("viewBox", `0 0 ${W} ${H}`);
+  const s = [];
+  s.push(`<rect width="${W}" height="${H}" fill="#0b0f14"/>`);
+  s.push(`<rect x="0" y="0" width="${W}" height="${ypos(e.enter)}" fill="rgba(255,59,59,.12)"/>`);
+  for (const [v, label, color] of [[e.enter, "entrada", "#ff3b3b"], [e.exit, "saída", "#8b949e"]]) {
+    s.push(`<line x1="0" x2="${W}" y1="${ypos(v)}" y2="${ypos(v)}" stroke="${color}" stroke-dasharray="6 5" stroke-width="1.5"/>`);
+    s.push(`<text x="6" y="${ypos(v) - 4}" fill="${color}" font-size="13">${label} ${v} dBm</text>`);
+  }
+  let path = "", pen = false;
+  for (const [t, v] of e.history || []) {
+    if (v == null) { pen = false; continue; }
+    path += (pen ? "L" : "M") + xpos(t).toFixed(1) + " " + ypos(v).toFixed(1) + " ";
+    pen = true;
+  }
+  if (path) s.push(`<path d="${path}" fill="none" stroke="#58a6ff" stroke-width="3" stroke-linejoin="round"/>`);
+  s.push(`<text x="${W - 6}" y="${H - 6}" text-anchor="end" fill="#8b949e" font-size="12">últimos 60 s</text>`);
+  $("chart").innerHTML = s.join("");
+}
+
+// --- atualização -------------------------------------------------------------------------------
+function render(st) {
+  $("sub").textContent = `${st.id} · verde ${fmt(st.timing.green, 0)} s fixo, amarelo ${fmt(st.timing.yellow, 0)} s, vermelho geral ${fmt(st.timing.all_red, 0)} s`;
+  $("clock").textContent = st.clock;
+  const warnings = [];
+
+  // broker / ESP32
+  const esp = st.esp32;
+  badge("bBroker", esp.broker ? "ok" : esp.broker === false ? "bad" : "", esp.broker === false ? "Broker desconectado" : "Broker MQTT");
+  if (esp.online === false) { badge("bEsp", "bad", "ESP32 offline"); warnings.push("ESP32 offline: ele volta ao ciclo local próprio"); }
+  else if (esp.online && esp.following) badge("bEsp", "ok", "ESP32 seguindo o Pi");
+  else if (esp.online) {
+    badge("bEsp", "warn", esp.mode && esp.mode !== "remote" ? `ESP32 em modo ${esp.mode}` : "ESP32 confirmando…");
+    if (esp.note && !esp.note.ok) warnings.push(esp.note.text);
+  } else badge("bEsp", "", "ESP32 sem notícia");
+
+  // fila
+  const q = st.queue, counts = q.counts;
+  if (q.source === "câmera") {
+    badge("bSrc", q.stale ? "bad" : "ok", q.stale ? "Câmera sem leitura" : `Câmera · ${fmt(q.ms, 0)} ms/leitura`);
+    if (q.stale) warnings.push("Câmera sem leitura recente: o verde usa o tempo fixo");
+  } else badge("bSrc", q.source === "simulado" ? "warn" : "", q.source === "simulado" ? "Fila SIMULADA" : "Sem contagem (ciclo fixo)");
+  const lights = (esp.online && esp.roads && esp.mode === "remote") ? esp.roads : (st.control ? st.control.roads : null);
+  $("queues").innerHTML = ROADS.map((r) => {
+    const c = LIGHT[(lights || {})[r] || "off"];
+    return `<div class="q"><span class="lamp" style="background:${c};color:${c}"></span>` +
+      `<span class="name" style="color:var(--${r})">${r}</span><span class="unit">${ROAD_NAME[r]}</span>` +
+      `<span class="n">${counts ? counts[r] : "—"}</span></div>`;
+  }).join("");
+  $("qsrc").textContent = counts ? `Carros parados em cada faixa de chegada (${q.source}${q.age != null ? `, há ${fmt(q.age)} s` : ""}). Grupo A = N+S, grupo B = L+O.` : "";
+  if (st.camera && !camStarted) {
+    camStarted = true;
+    $("camwrap").innerHTML = '<img src="/camera.mjpg" alt="câmera">';
+  }
+
+  // fase
+  const c = st.control;
+  if (c) {
+    const ph = $("phase");
+    ph.className = c.kind;
+    ph.textContent = c.label;
+    if (c.holding) {
+      $("pbar").style.width = "100%"; $("pbar").style.background = "var(--amb)";
+      $("remain").textContent = "Verde segurado pela ambulância";
+    } else if (c.duration) {
+      const left = Math.max(0, c.duration - c.elapsed);
+      $("pbar").style.width = Math.min(100, (100 * c.elapsed) / c.duration) + "%";
+      $("pbar").style.background = { green: "var(--green)", yellow: "var(--yellow)", red: "var(--red)" }[c.kind];
+      $("remain").textContent = `${fmt(left)} s restantes de ${fmt(c.duration)} s`;
+    }
+    $("cycle").innerHTML = CYCLE.map(([p, l]) => {
+      const kind = p.includes("GREEN") ? "green" : p.includes("YELLOW") ? "yellow" : "red";
+      return `<span class="${p === c.phase ? "cur " + kind : ""}">${l}</span>`;
+    }).join("<i>→</i>");
+    $("lightsnote").textContent = lights === esp.roads ? "Cores confirmadas pelo ESP32." : "Cores comandadas pelo Pi (sem confirmação do ESP32).";
+  }
+  $("why").innerHTML = explain(st);
+  drawIntersection(lights, counts, st.emergency);
+
+  // ambulância
+  const e = st.emergency, banner = $("banner");
+  document.body.classList.toggle("emergency", !!(e && e.state === "prioridade"));
+  if (!e) {
+    $("amb").style.display = "none"; banner.classList.remove("on");
+  } else {
+    $("amb").style.display = "";
+    const names = { prioridade: "PRIORIDADE ATIVA", expirou: "PERTO · limite atingido", longe: "LONGE",
+      sem_sinal: "SEM SINAL", erro: "BLUETOOTH COM ERRO" };
+    const as = $("ambstate"); as.className = e.state; as.textContent = names[e.state] || e.state;
+    $("ambroad").textContent = `via ${e.road} (${ROAD_NAME[e.road]}) · grupo ${e.group} · celular "${e.name}"`;
+    $("rssi").innerHTML = `${e.smoothed == null ? "—" : fmt(e.smoothed, 0)} <small>dBm (média)</small>`;
+    drawChart(e);
+    const held = e.hold_elapsed;
+    $("hbar").style.width = held == null ? "0" : Math.min(100, (100 * held) / e.max_hold) + "%";
+    $("htext").textContent = held == null ? `máx. ${fmt(e.max_hold, 0)} s`
+      : held >= e.max_hold ? `limite de ${fmt(e.max_hold, 0)} s atingido` : `${fmt(held, 0)} s de ${fmt(e.max_hold, 0)} s`;
+    $("ambexplain").textContent = `Sinal Bluetooth do celular: acima de ${e.enter} dBm = perto (pede verde para a via ${e.road}); abaixo de ${e.exit} dBm = foi embora.`;
+    banner.classList.toggle("on", e.state === "prioridade");
+    banner.textContent = `PRIORIDADE PARA AMBULÂNCIA · via ${e.road} (${ROAD_NAME[e.road]}) · verde para o grupo ${e.group}`;
+    if (e.state === "erro") warnings.push(`Bluetooth com erro (${e.error}): sem prioridade para ambulância`);
+    if (e.state === "expirou") warnings.push("A ambulância passou do tempo máximo: afaste o celular para pedir de novo");
+  }
+
+  $("warnings").innerHTML = warnings.map((w) => `<div class="warning">${esc(w)}</div>`).join("");
+  $("evlist").innerHTML = st.events.slice(0, 7).map((ev) => {
+    const amb = /emerg|ambul|celular/i.test(ev.text) ? " amb" : "";
+    return `<li><span class="t">${ev.t}</span><span class="${ev.level}${amb}">${prettyEvent(ev.text)}</span></li>`;
+  }).join("");
+}
+
+const PHASE_LABEL = { A_GREEN: "Verde A (N/S)", A_YELLOW: "Amarelo A (N/S)", RED_AFTER_A: "Vermelho geral",
+  B_GREEN: "Verde B (L/O)", B_YELLOW: "Amarelo B (L/O)", RED_AFTER_B: "Vermelho geral" };
+function prettyEvent(text) {
+  // "fase B_GREEN     8.0 s  {'N': 'red', ...}" -> "Verde B (L/O) · 8 s"
+  const m = /^fase (\w+)\s+(segurado|[\d.]+ s)/.exec(text);
+  if (m) {
+    const dur = m[2] === "segurado" ? "segurado pela ambulância" : fmt(parseFloat(m[2]), 0) + " s";
+    return `${PHASE_LABEL[m[1]] || m[1]} · ${dur}`;
+  }
+  // "verde A: fila N=2 S=0 -> 8.0 s" -> "Decisão: verde A de 8 s pela fila N=2, S=0"
+  const d = /^verde (\w): fila (.*) -> ([\d.]+) s$/.exec(text);
+  if (d) return `<b>Decisão:</b> verde ${d[1]} de ${fmt(parseFloat(d[3]), 0)} s pela fila ${esc(d[2].split(" ").join(", "))}`;
+  return esc(text.replace(/\s*\{'N':[^}]*\}/, ""));
+}
+
+function explain(st) {
+  const c = st.control, d = st.decision;
+  if (!c) return "";
+  if (c.holding) return "<b>Ambulância</b> pediu prioridade: o verde fica aberto enquanto ela estiver perto.";
+  if (c.kind === "yellow") return "Amarelo: avisa que o verde vai fechar. Sempre cumpre o tempo inteiro.";
+  if (c.kind === "red") return "Vermelho geral: todas as vias fechadas por um instante, para o cruzamento esvaziar antes de abrir a outra via.";
+  if (d && d.group === c.group) {
+    if (d.fallback) return `Sem contagem (${esc(d.fallback)}): verde <b>fixo de ${fmt(d.green, 0)} s</b>.`;
+    const qs = Object.entries(d.queues), maxq = Math.max(0, ...qs.map(([, n]) => n));
+    const raw = maxq * d.sec_per_vehicle;
+    const clamp = raw < d.min ? ` (mínimo ${fmt(d.min, 0)} s)` : raw > d.max ? ` (máximo ${fmt(d.max, 0)} s)` : "";
+    return `Fila ${qs.map(([r, n]) => `${r}=${n}`).join(", ")} → maior fila <b>${maxq}</b> × ${fmt(d.sec_per_vehicle, 0)} s por carro = <b>${fmt(d.green, 0)} s de verde</b>${clamp}.`;
+  }
+  return `Verde fixo de ${fmt(st.timing.green, 0)} s (ciclo sem contagem).`;
+}
+
+let failures = 0;
+async function tick() {
+  try {
+    const r = await fetch("/api/estado", { cache: "no-store" });
+    render(await r.json());
+    failures = 0;
+    $("offline").classList.remove("on");
+  } catch (err) {
+    if (++failures >= 3) $("offline").classList.add("on");  // não pisca por uma consulta perdida
+  }
+}
+tick();
+setInterval(tick, 250);
+</script>
+</body>
+</html>

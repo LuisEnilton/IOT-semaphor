@@ -32,6 +32,16 @@ class QueueParams:
             raise ValueError("segundos por veículo deve ser maior que zero")
 
 
+@dataclass(frozen=True)
+class Decision:
+    """Uma decisão de verde: filas do grupo usadas e o resultado (ou o motivo do fallback)."""
+
+    group: str
+    queues: dict[str, int]
+    green_s: float
+    fallback: str | None = None  # motivo, quando a contagem não estava disponível
+
+
 class QueuePolicy:
     """GreenPolicy baseada na fila (ver phases.GreenPolicy).
 
@@ -48,6 +58,8 @@ class QueuePolicy:
         self.counter = counter
         self.params = params or QueueParams()
         self.fallback_s = self.params.min_green_s if fallback_s is None else fallback_s
+        # Última decisão (para o painel explicar o verde): grupo, filas do grupo, verde, fallback.
+        self.last_decision: Decision | None = None
 
     def green_for(self, counts: dict[str, int], group: str) -> float:
         queue = max((n for road, n in counts.items() if ROAD_GROUP.get(road) == group), default=0)
@@ -59,8 +71,11 @@ class QueuePolicy:
             counts = self.counter.counts()
         except CountUnavailable as e:
             log.warning("verde %s: sem contagem (%s) -> %.1f s fixo", group, e, self.fallback_s)
+            self.last_decision = Decision(group, {}, self.fallback_s, fallback=str(e))
             return self.fallback_s
         green = self.green_for(counts, group)
-        filas = " ".join(f"{r}={counts[r]}" for r, g in ROAD_GROUP.items() if g == group)
+        queues = {r: counts.get(r, 0) for r, g in ROAD_GROUP.items() if g == group}
+        filas = " ".join(f"{r}={n}" for r, n in queues.items())
         log.info("verde %s: fila %s -> %.1f s", group, filas, green)
+        self.last_decision = Decision(group, queues, green)
         return green
